@@ -157,4 +157,6 @@ NetBridge распространяется под лицензией **GNU Gener
 
 NetBridge — независимый проект с открытым исходным кодом. Он не связан с Google, OpenAI, Anthropic, Discord, Telegram, SagerNet, WireGuard LLC или другими упомянутыми организациями. Пользователь самостоятельно несёт ответственность за соблюдение применимого законодательства и условий использования подключаемых сервисов.
 
-[model.pdf](https://github.com/user-attachments/files/36320027/model.pdf)
+Если проект оказался полезным, вы можете отблагодарить автора, отсканировав QR-код.
+<img width="820" height="820" alt="qrCode" src="https://github.com/user-attachments/assets/3ff64160-856d-44fb-89c6-1d720cd8d4dc" />
+
