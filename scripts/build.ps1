@@ -3,7 +3,7 @@ param(
     [ValidateSet('Release', 'Debug')]
     [string]$Configuration = 'Release',
     [ValidatePattern('^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$')]
-    [string]$Version = '0.2.3',
+    [string]$Version = '0.2.4',
     [ValidatePattern('^[0-9A-Za-z._-]*$')]
     [string]$Commit = '',
     [string]$OutDir = '',
@@ -134,7 +134,7 @@ try {
 
         # Package each Linux server binary with LICENSE and THIRD_PARTY_NOTICES.md (GPL-3.0 / BSD-3-Clause).
         $licensePath = Join-Path $root 'LICENSE'
-        $noticesPath = Join-Path $root 'THIRD_PARTY_NOTICES.md'
+        $noticesPath = Join-Path $root 'docs\THIRD_PARTY_NOTICES.md'
 
         $smartdnsTar = Join-Path $OutDir "netbridge-smartdns-$Version-linux-amd64.tar.gz"
         & go run ./scripts/packrelease.go -mode targz -out $smartdnsTar `
@@ -166,7 +166,7 @@ try {
         -entry "UpdateNetBridgeDomains.bat=$(Join-Path $root 'UpdateNetBridgeDomains.bat'):exec" `
         -entry "client.example.json=$(Join-Path $root 'client.example.json')" `
         -entry "LICENSE=$(Join-Path $root 'LICENSE')" `
-        -entry "THIRD_PARTY_NOTICES.md=$(Join-Path $root 'THIRD_PARTY_NOTICES.md')" `
+        -entry "THIRD_PARTY_NOTICES.md=$(Join-Path $root 'docs\THIRD_PARTY_NOTICES.md')" `
         -entry "licenses/anyui/LICENSE=$(Join-Path $anyUI 'LICENSE')" `
         -entry "licenses/anyui/NOTICE=$(Join-Path $anyUI 'NOTICE')"
     if ($LASTEXITCODE -ne 0) { throw 'Failed to package portable ZIP.' }

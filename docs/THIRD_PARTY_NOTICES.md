@@ -1,6 +1,6 @@
 # Third-Party Notices and Licensing
 
-NetBridge is licensed under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)**. See [LICENSE](LICENSE) for full terms.
+NetBridge is licensed under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)**. See [LICENSE](../LICENSE) for full terms.
 
 ## Corresponding Source (GPLv3 §6(d))
 
@@ -45,7 +45,7 @@ NetBridge does **not** redistribute these binaries in its release ZIP archives o
 
 ## 3. Server-Side Components (Installed on User's VPS)
 
-These components are installed onto the user's Linux VPS (either automatically by `server/selfhost/install.py` with SHA-256 verification, or manually following [docs/SERVER.md](docs/SERVER.md)). They are not bundled in NetBridge client releases.
+These components are installed onto the user's Linux VPS (either automatically by `server/selfhost/install.py` with SHA-256 verification, or manually following [SERVER.md](SERVER.md)). They are not bundled in NetBridge client releases.
 
 | Component | Version | Upstream Source | License (SPDX) | Integration |
 | --- | --- | --- | --- | --- |
@@ -63,7 +63,7 @@ The update button invokes a separately installed [Git for Windows](https://gitfo
 
 ## 4. Project Assets
 
-- `ui/utils/icon.ico` and `ui/utils/icon2.png`: Original project graphic assets created for NetBridge and distributed under the project's [LICENSE](LICENSE) (`GPL-3.0-or-later`).
+- `ui/utils/icon.ico` and `ui/utils/icon2.png`: Original project graphic assets created for NetBridge and distributed under the project's [LICENSE](../LICENSE) (`GPL-3.0-or-later`).
 
 ---
 

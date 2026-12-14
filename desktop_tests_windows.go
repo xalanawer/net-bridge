@@ -275,6 +275,9 @@ func probeServiceHTTP(ctx context.Context, item serviceTestItem) (time.Duration,
 	if elapsed < time.Millisecond {
 		elapsed = time.Millisecond
 	}
+	if resp.StatusCode == http.StatusForbidden && strings.EqualFold(strings.TrimSpace(resp.Header.Get("Cf-Mitigated")), "challenge") {
+		return elapsed, resp.StatusCode, testErrNone
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 400 {
 		return elapsed, resp.StatusCode, testErrHTTP
 	}

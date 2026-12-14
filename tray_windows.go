@@ -14,7 +14,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-//go:generate go run ./scripts/genwinres.go -ico ui/utils/icon.ico -manifest scripts/NetBridge.manifest -version 0.2.3 -out netbridge_windows_amd64.syso
+//go:generate go run ./scripts/genwinres.go -ico ui/utils/icon.ico -manifest scripts/NetBridge.manifest -version 0.2.4 -out netbridge_windows_amd64.syso
 
 const (
 	// Offset well above WM_APP+1 (0x8001) used internally by AnyUI WakeUp().

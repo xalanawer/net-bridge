@@ -57,7 +57,7 @@ func (d *desktop) updateDescription() string {
 		return txt("Получаем подписанную сборку из GitHub…", "Fetching a signed build from GitHub…")
 	}
 	if candidate := d.update.candidate; candidate != nil {
-		if d.state.Phase == "ready" {
+		if d.state.Phase == "ready" || d.state.CanStop {
 			return txt("Отключитесь для установки версии ", "Disconnect to install version ") + candidate.version
 		}
 		return fmt.Sprintf(txt("Доступна версия %s.", "Version %s is available."), candidate.version)
@@ -76,9 +76,13 @@ func (d *desktop) drawApplicationUpdate(u *anyui.UI) {
 		label = txt("Установить и перезапустить", "Install and restart")
 	}
 	if d.update.busy {
-		label = txt("Проверяем…", "Checking…")
+		if installing {
+			label = txt("Устанавливаем…", "Installing…")
+		} else {
+			label = txt("Проверяем…", "Checking…")
+		}
 	}
-	disabled := d.update.busy || d.view.TestClient || d.dialogOpen.Load() || d.settingsLocked() || (installing && d.state.Phase == "ready")
+	disabled := d.update.busy || d.view.TestClient || d.dialogOpen.Load() || d.settingsLocked() || (installing && (d.state.Phase == "ready" || d.state.CanStop))
 	uiGroupSection(u, txt("Обновления", "Updates"), func() {
 		u.PaddingXY(14, 12, func() {
 			u.Column(spaceSM, func() {
@@ -103,7 +107,7 @@ func (d *desktop) beginUpdate() {
 		return
 	}
 	candidate := d.update.candidate
-	if candidate != nil && (d.protectDraft() || d.state.Phase == "ready") {
+	if candidate != nil && (d.protectDraft() || d.state.Phase == "ready" || d.state.CanStop) {
 		return
 	}
 	d.update.busy = true

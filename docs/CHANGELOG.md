@@ -4,6 +4,13 @@ All notable changes to NetBridge are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.4] - 2026-12-14
+
+- Moved auxiliary Markdown files (`CHANGELOG.md`, `CODE_OF_CONDUCT.md`, `CONTRIBUTING.md`, `SECURITY.md`, `THIRD_PARTY_NOTICES.md`, `README_EN.md`) into `docs/` and switched the root `README.md` to Russian.
+- Fixed in-app update button state handling while reconnecting (`CanStop`) and localized the installing button label (`Устанавливаем…` / `Installing…`).
+- Distinguished Cloudflare bot challenges (`cf-mitigated: challenge`) from hard HTTP 403 blocks in service reachability probes so reachable Cloudflare-fronted services like Claude are not falsely marked failed.
+- Guarded SLSA build provenance attestation in `.github/workflows/release.yml` to run on public repositories so private tag releases publish cleanly without 403 errors.
+
 ## [0.2.3] - 2026-12-14 (private candidate)
 
 - Kept the install button visible on the first-run screen at the default window size when a new release is found. Added a visual regression fixture for this state.

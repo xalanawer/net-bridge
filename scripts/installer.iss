@@ -3,10 +3,10 @@
 ; binaries (sing-box and Wintun are downloaded on demand with SHA-256 verification).
 
 #ifndef AppVersion
-  #define AppVersion "0.2.3"
+  #define AppVersion "0.2.4"
 #endif
 #ifndef AppFileVersion
-  #define AppFileVersion "0.2.3.0"
+  #define AppFileVersion "0.2.4.0"
 #endif
 #ifndef DistDir
   #define DistDir "..\dist"
@@ -67,7 +67,7 @@ Source: "{#DistDir}\NetBridge.exe"; DestDir: "{app}"; Flags: ignoreversion notim
 Source: "..\UpdateNetBridgeDomains.bat"; DestDir: "{app}"; Flags: ignoreversion notimestamp
 Source: "..\client.example.json"; DestDir: "{app}"; Flags: ignoreversion notimestamp
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion notimestamp
-Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion notimestamp
+Source: "..\docs\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion notimestamp
 Source: "{#AnyUIDir}\LICENSE"; DestDir: "{app}\licenses\anyui"; Flags: ignoreversion notimestamp
 Source: "{#AnyUIDir}\NOTICE"; DestDir: "{app}\licenses\anyui"; Flags: ignoreversion notimestamp
 

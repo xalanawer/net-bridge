@@ -22,7 +22,7 @@ We aim to acknowledge reports within 5 business days and coordinate a fix before
 
 ## Security Architecture Highlights
 
-The [Windows update channel](docs/UPDATES.md) uses a public Ed25519 key embedded in the installed executable. Never commit or distribute the private signing seed or its encrypted DPAPI blob. Report suspected key compromise privately and suspend signing until a trusted replacement client is distributed.
+The [Windows update channel](UPDATES.md) uses a public Ed25519 key embedded in the installed executable. Never commit or distribute the private signing seed or its encrypted DPAPI blob. Report suspected key compromise privately and suspend signing until a trusted replacement client is distributed.
 
 - **Privilege Separation:** The Windows desktop UI runs unelevated (`asInvoker`). Only the `--tun-worker` helper elevates via UAC to manage the Wintun adapter and NRPT rules.
 - **Anti-DLL-Hijacking & Process Hardening:** `NetBridge.exe` enables `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` at process start. Before launching elevated `netbridge-sing-box.exe`, `--tun-worker` reads `sing-box.exe`, `libcronet.dll`, and `wintun.dll` into memory via reparse-safe handles (`FILE_FLAG_OPEN_REPARSE_POINT`), checks compile-time SHA-256 digests, writes verified copies into `%ProgramData%\NetBridge\runtime` (`O:BA` Owner + protected `SYSTEM` & `Administrators` DACL), purges extraneous files, launches children with a minimal sanitized system environment (`sanitizedSystemEnv`) inside a `KILL_ON_JOB_CLOSE` Job Object, and applies a restrictive process DACL to prevent non-elevated processes from terminating the tunnel.

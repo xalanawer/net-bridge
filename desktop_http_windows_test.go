@@ -11,9 +11,24 @@ import (
 func TestServiceProbeStatus(t *testing.T) {
 	for _, tc := range []struct {
 		head, get, code int
+		cfChallenge     bool
 		want            serviceTestErrCode
-	}{{200, 0, 200, testErrNone}, {204, 0, 204, testErrNone}, {302, 0, 302, testErrNone}, {403, 0, 403, testErrHTTP}, {429, 0, 429, testErrHTTP}, {451, 0, 451, testErrHTTP}, {503, 0, 503, testErrHTTP}, {405, 200, 200, testErrNone}, {501, 403, 403, testErrHTTP}} {
+	}{
+		{200, 0, 200, false, testErrNone},
+		{204, 0, 204, false, testErrNone},
+		{302, 0, 302, false, testErrNone},
+		{403, 0, 403, false, testErrHTTP},
+		{403, 0, 403, true, testErrNone},
+		{429, 0, 429, false, testErrHTTP},
+		{451, 0, 451, false, testErrHTTP},
+		{503, 0, 503, false, testErrHTTP},
+		{405, 200, 200, false, testErrNone},
+		{501, 403, 403, false, testErrHTTP},
+	} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if tc.cfChallenge {
+				w.Header().Set("Cf-Mitigated", "challenge")
+			}
 			if r.Method == http.MethodHead {
 				w.WriteHeader(tc.head)
 			} else if r.Method == http.MethodGet && tc.get != 0 {
@@ -26,7 +41,7 @@ func TestServiceProbeStatus(t *testing.T) {
 		_, code, detail := probeServiceHTTP(t.Context(), serviceTestItem{URL: server.URL})
 		server.Close()
 		if code != tc.code || detail != tc.want {
-			t.Errorf("HEAD %d, GET %d: got %d,%v", tc.head, tc.get, code, detail)
+			t.Errorf("HEAD %d, GET %d (cf=%t): got %d,%v", tc.head, tc.get, tc.cfChallenge, code, detail)
 		}
 	}
 }

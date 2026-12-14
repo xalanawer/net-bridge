@@ -2,162 +2,157 @@
 
 # NetBridge
 
-Selective traffic routing, encrypted DNS, and Self-Hosted relay suite for Windows 10/11 and Linux VPS.
+Инструмент выборочной маршрутизации, защищённого DNS и Self-Hosted релея для Windows 10/11 и Linux VPS.
 
-[English](README.md) · [Русский](README_RU.md)
+[Русский](README.md) · [English](docs/README_EN.md)
 
-[Features](#features) · [Architecture](#architecture) · [Installation](#installation) · [Usage](#usage) · [Building](#building-from-source) · [Privacy](#privacy) · [License](#license)
+[Возможности](#возможности) · [Архитектура](#архитектура) · [Установка](#установка) · [Использование](#использование) · [Сборка](#сборка-из-исходного-кода) · [Конфиденциальность](#конфиденциальность) · [Лицензия](#лицензия)
 
 </div>
 
-## Overview
+## О проекте
 
-**NetBridge** is a native Windows x64 desktop application written in Go using [AnyUI](https://github.com/kirpicheff/anyui) (no WebView2 or Electron), paired with Linux x86-64 server components and an automated SSH Self-Hosted installer.
+**NetBridge** — нативное приложение для Windows x64 на Go с интерфейсом [AnyUI](https://github.com/kirpicheff/anyui) (без WebView2 и Electron), а также набор серверных компонентов для Linux x86-64 и автоматический SSH-установщик Self-Hosted.
 
-Its goal is selective routing: only domains and networks listed in your routing rules are forwarded through your server, while all other traffic resolves via your Windows network adapter's standard DNS and connects directly.
+Основная идея проекта — выборочная маршрутизация: через ваш сервер направляются только домены и сети из заданных списков, а все остальные ресурсы разрешаются через обычный DNS сетевого адаптера Windows и подключаются напрямую.
 
-## Features
+## Возможности
 
-- **Selective Windows TUN Mode** — Creates a virtual Wintun adapter (`NetBridge`) managed by an isolated, elevated worker process (`--tun-worker`) running pinned `netbridge-sing-box.exe` from an Administrator-only runtime directory (`%ProgramData%\NetBridge\runtime`), with DACL protection against unauthorized termination.
-- **Two Server Deployment Models:**
-  - **Self-Hosted (Recommended for single-click VPS setup):** Deploys Hysteria 2 + local `dnsproxy` over SSH with host-key fingerprint pinning, SHA-256 verification, systemd sandboxing, and shareable `netbridge://v1/…` guest access keys (with owner-controlled revocation).
-  - **Full VPS Stack (Advanced):** Combines HAProxy L4 SNI ingress, Caddy with `forward_proxy` (NaïveProxy/CONNECT) + DoH frontend, NetBridge Smart DNS / SNI relay (`server/smartdns`), cached `dnsproxy`, and optional Hysteria 2 UDP / Discord voice relays.
-- **Encrypted Credential Storage** — Access keys and proxy profiles are encrypted at rest with Windows DPAPI (`CryptProtectData` scoped to the current user).
-- **Local HTTP & SOCKS5 Proxies** — While connected in Global mode, local loopback proxies are exposed on `127.0.0.1:8080` (HTTP) and `127.0.0.1:1080` (SOCKS5) for apps needing explicit proxy configuration.
-- **Domain Grouping & Search** — Organize `DNS & SNI` and `Proxy` domain lists by service, switch RU/EN interface languages, and minimize to the Windows system tray.
+- **Выборочный глобальный режим TUN для Windows** — создаёт виртуальный адаптер Wintun (`NetBridge`), управляемый отдельным повышенным процессом (`--tun-worker`), который проверяет SHA-256 и запускает `netbridge-sing-box.exe` из защищённого каталога только для администраторов (`%ProgramData%\NetBridge\runtime`) с защитой DACL от постороннего завершения.
+- **Два варианта серверной инфраструктуры:**
+  - **Self-Hosted (автоматическая установка на чистый VPS):** разворачивает Hysteria 2 + локальный `dnsproxy` по SSH с проверкой отпечатка хоста, проверкой SHA-256, изоляцией systemd и гостевыми ключами `netbridge://v1/…` (с возможностью отзыва гостевого ключа владельцем).
+  - **Полная схема VPS (для продвинутых операторов):** HAProxy L4 SNI ingress, Caddy с `forward_proxy` (NaïveProxy/CONNECT) и DoH, NetBridge Smart DNS / SNI-релей (`server/smartdns`), кэширующий `dnsproxy` и опциональные UDP-релеи Hysteria 2.
+- **Защита учётных данных через DPAPI** — ключи доступа и прокси-профили шифруются средствами Windows DPAPI (`CryptProtectData`) в контексте текущего пользователя.
+- **Локальные HTTP и SOCKS5 прокси** — при активном подключении доступны локальные интерфейсы `127.0.0.1:8080` (HTTP) и `127.0.0.1:1080` (SOCKS5).
+- **Управление доменами и интерфейс RU/EN** — группировка доменов по сервисам, поиск, журнал событий и сворачивание в трей Windows.
 
-## System Requirements
+## Системные требования
 
-### Windows Client
-- Windows 10 or Windows 11 (`x64`).
-- Administrator approval (UAC prompt) when starting the virtual TUN adapter (standard user accounts with over-the-shoulder UAC elevation are supported).
-- Internet access on first connect to download official `sing-box` and `wintun.dll` archives (SHA-256 verified).
+### Клиент Windows
+- Windows 10 или Windows 11 (`x64`).
+- Подтверждение UAC при запуске сетевого адаптера TUN (поддерживаются как учётные записи администраторов, так и стандартные учётные записи с вводом пароля администратора).
+- Доступ в интернет при первом подключении для загрузки официальных архивов `sing-box` и `wintun.dll` с проверкой SHA-256.
 
-### Linux VPS (Self-Hosted)
-- Linux `x86_64` with `systemd >= 247` (Ubuntu 22.04+, Debian 11+, Rocky/AlmaLinux 9+, etc.).
-- `python3`, `openssl`, `ss`, `ip`, and root SSH access or passwordless `sudo` (`sudo -n`).
-- One open UDP port (default `443` or custom port such as `9443`) allowed in both host and cloud provider firewalls.
+### Сервер Linux VPS (Self-Hosted)
+- Linux `x86_64` с `systemd >= 247` (Ubuntu 22.04+, Debian 11+, Rocky/AlmaLinux 9+ и совместимые дистрибутивы).
+- Утилиты `python3`, `openssl`, `ss`, `ip`, а также SSH-доступ под `root` или пользователем с беспарольным `sudo` (`sudo -n`).
+- Один открытый UDP-порт (по умолчанию `443` или иной, например `9443`) в локальном файрволе и в панели хостинга.
 
-## Architecture
+## Архитектура
 
 ```mermaid
 flowchart TD
-    UI["NetBridge UI (unelevated user process)\nDPAPI decryption · System proxy suspend/restore"]
-    Pipe["DACL-protected Named Pipe\n(Current User + Administrators + SYSTEM)"]
-    Worker["NetBridge --tun-worker (elevated)\nSHA-256 staging -> %ProgramData%/NetBridge/runtime"]
-    TUN["sing-box + Wintun (NetBridge adapter)"]
-    Direct["Direct Internet\n(All unlisted domains via Windows adapter DNS)"]
-    SelfHost["Self-Hosted VPS\nHysteria 2 (TCP+UDP) + local dnsproxy"]
-    FullVPS["Full VPS Stack\nHAProxy -> Caddy (DoH + NaïveProxy) / SmartDNS SNI + Hysteria 2"]
+    UI["NetBridge UI (обычный пользователь)\nРасшифровка DPAPI · Управление системным прокси"]
+    Pipe["Named Pipe с явным DACL\n(Текущий пользователь + Администраторы + SYSTEM)"]
+    Worker["NetBridge --tun-worker (Администратор)\nПроверка SHA-256 -> %ProgramData%/NetBridge/runtime"]
+    TUN["sing-box + Wintun (адаптер NetBridge)"]
+    Direct["Прямой доступ в интернет\n(Домены вне списков через DNS адаптера Windows)"]
+    SelfHost["Self-Hosted VPS\nHysteria 2 (TCP+UDP) + локальный dnsproxy"]
+    FullVPS["Полная схема VPS\nHAProxy -> Caddy (DoH + NaïveProxy) / SmartDNS SNI + Hysteria 2"]
 
     UI <--> Pipe <--> Worker --> TUN
-    TUN -->|Unlisted domains| Direct
-    TUN -->|Self-Hosted selected rules| SelfHost
-    TUN -->|Full VPS DNS/SNI & Proxy rules| FullVPS
+    TUN -->|Домены вне списков| Direct
+    TUN -->|Self-Hosted (выбранные списки)| SelfHost
+    TUN -->|Полная схема VPS (DNS/SNI и Proxy)| FullVPS
 ```
 
-- Detailed client lifecycle & security boundaries: [docs/CLIENT.md](docs/CLIENT.md)
-- Full VPS stack reference: [docs/SERVER.md](docs/SERVER.md)
-- Self-Hosted deployment guide: [docs/SELFHOST.md](docs/SELFHOST.md)
-- Routing rules & domain precedence: [docs/ROUTING.md](docs/ROUTING.md)
+- Подробнее о клиенте и модели безопасности: [docs/CLIENT.md](docs/CLIENT.md)
+- Полная серверная инфраструктура: [docs/SERVER.md](docs/SERVER.md), [server/DEPLOYMENT.md](server/DEPLOYMENT.md), [server/README.md](server/README.md)
+- Развёртывание Self-Hosted на чистом VPS: [docs/SELFHOST.md](docs/SELFHOST.md)
+- Правила маршрутизации и домены: [docs/ROUTING.md](docs/ROUTING.md)
 
-## Installation
+## Установка
 
-While the repository is private, use a verified local build from `dist` or [build from source](docs/BUILD.md) for the initial install. Version 0.2.3 has no public release yet.
+Готовые сборки (`NetBridge-<version>-windows-amd64-setup.exe`, портативный ZIP, серверные архивы и `SHA256SUMS.txt`) публикуются во вкладке [Releases](https://github.com/xalanawer/net-bridge/releases). При желании приложение также можно [собрать локально из исходного кода](docs/BUILD.md).
 
-### Portable ZIP (Windows)
-1. Download `NetBridge-<version>-windows-amd64.zip` and `SHA256SUMS.txt` from Releases.
-2. Verify the SHA-256 checksum (and optional GitHub SLSA Build Provenance via `gh attestation verify`):
+### Портативный ZIP-архив (Windows)
+1. Скачайте `NetBridge-<version>-windows-amd64.zip` и `SHA256SUMS.txt` из раздела Releases.
+2. Проверьте контрольную сумму SHA-256:
    ```powershell
    Get-FileHash .\NetBridge-<version>-windows-amd64.zip -Algorithm SHA256
    ```
-3. Extract to a folder of your choice and run `NetBridge.exe`.
-4. On first connection, NetBridge downloads pinned `sing-box` and `wintun.dll` from their official upstream releases, verifies SHA-256 digests, and stores them in `%LOCALAPPDATA%\NetBridge\tools` (alongside `LICENSE-sing-box.txt` and `LICENSE-wintun.txt`).
+3. Распакуйте архив в удобную папку и запустите `NetBridge.exe`.
+4. При первом подключении приложение загрузит официальные архивы `sing-box` и `wintun.dll`, проверит их SHA-256 и распакует в `%LOCALAPPDATA%\NetBridge\tools` вместе с файлами лицензий (`LICENSE-sing-box.txt`, `LICENSE-wintun.txt`).
 
-> Neither `sing-box.exe` nor `wintun.dll` is bundled in NetBridge archives or installers.
+> Бинарные файлы `sing-box.exe` и `wintun.dll` не включаются в релизные архивы и инсталлятор NetBridge.
 >
-> **Windows SmartScreen / UAC Notice:** Official GitHub releases are currently unsigned (no commercial Authenticode certificate). Windows SmartScreen may show *"Windows protected your PC"* on first launch and UAC will display *"Unknown publisher"* when elevating `--tun-worker`. Verify `SHA256SUMS.txt` or GitHub SLSA provenance before running, or build from source.
+> **Примечание о Windows SmartScreen и UAC:** релизные сборки на GitHub пока не имеют коммерческой цифровой подписи Authenticode. При первом запуске Windows SmartScreen может показать предупреждение, а UAC — «Неизвестный издатель» при запуске `--tun-worker`. Перед запуском проверяйте `SHA256SUMS.txt` и SLSA-аттестацию GitHub (`gh attestation verify`) либо соберите приложение из исходного кода.
 
-### Windows Installer
-An Inno Setup script is provided at [scripts/installer.iss](scripts/installer.iss) for building a standard Windows installer/uninstaller (`NetBridge-<version>-windows-amd64-setup.exe`).
+### Установщик Windows (Inno Setup)
+Скрипт установщика расположен в [scripts/installer.iss](scripts/installer.iss) и позволяет собрать стандартный инсталлятор с удалением через «Приложения и возможности».
 
-### Profile Locations
-- NetBridge uses `client.local.json` next to `NetBridge.exe` in a trusted local folder. Automatic profile selection excludes temporary folders, Desktop, Downloads and Public.
-- Otherwise, NetBridge stores its profile in `%LOCALAPPDATA%\NetBridge\client.json`.
-- Copy [client.example.json](client.example.json) if you want to start from a clean template.
+### Расположение профиля
+- В доверенной локальной папке можно положить `client.local.json` рядом с `NetBridge.exe`. Временные каталоги, рабочий стол, папки загрузок и общие папки Public исключены из автоматического поиска этого файла.
+- В противном случае профиль сохраняется в `%LOCALAPPDATA%\NetBridge\client.json`.
+- Базовый шаблон профиля: [client.example.json](client.example.json).
 
-## Usage
+## Использование
 
-### First-Run Setup
-1. **Enter Access Key:** Paste a `netbridge://v1/…` key or open a `.netbridge` file from a server owner. NetBridge probes connectivity through the relay before saving the key via DPAPI.
-2. **Configure Your Own VPS (Self-Hosted):** Enter your VPS public IPv4, SSH port, SSH user, and desired UDP port. Compare the displayed SSH host key SHA-256 fingerprint with your VPS console (`for k in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$k"; done`), authenticate with a password or OpenSSH private key, and install.
-3. **Share, Revoke, or Rotate Certificates:** Go to **Settings → Share connection** to generate or revoke a guest key, or **Settings → Server configuration → Rotate TLS certificate on VPS** to rotate your Self-Hosted certificate before expiry.
+### Первичная настройка
+1. **Ввести ключ:** вставьте ключ `netbridge://v1/…` или выберите файл `.netbridge`. Приложение проверит доступность релея и сохранит ключ через DPAPI.
+2. **Настроить свой сервер (Self-Hosted):** укажите публичный IPv4, SSH-порт, пользователя и UDP-порт. Сверьте отпечаток SHA-256 ключа хоста с консолью VPS (`for k in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$k"; done`) и выполните установку по паролю или ключу OpenSSH.
+3. **Гостевой доступ, отзыв ключа и ротация сертификата:** в разделе **Настройки → Поделиться подключением** можно создать или отозвать гостевой ключ, а в **Настройки → Параметры сервера** — обновить TLS-сертификат на VPS по SSH.
 
-### Daily Operation
-- Click **Connect** (or use the system tray menu) to start the `NetBridge` TUN adapter.
-- Edit domain lists under **Routing** (`DNS & SNI` and `Proxy` tabs). If a domain appears in both lists, `Proxy` takes precedence.
-- Run **Settings → Test connection** (or **Run check** on Overview) to verify direct resolution, FakeIP assignment, and HTTPS reachability.
-- Verify the installed binary version from a terminal:
+### Повседневная работа
+- Нажмите **Подключиться** (или используйте меню в трее) для запуска адаптера `NetBridge`.
+- Редактируйте списки на вкладке **Маршрутизация** (`DNS и SNI` и `Proxy`). При совпадении домена в обоих списках приоритет имеет `Proxy`.
+- Для проверки работы используйте кнопку **Проверить**.
+- Для просмотра версии из командной строки:
   ```powershell
   .\NetBridge.exe --version
   ```
 
-## Updating the application
+## Как обновить приложение
 
-Starting with 0.2.2, select **Settings → Update application** or use the welcome screen. Install Git for Windows with Git Credential Manager. For private access, sign in with an account that can read this repository using `git credential-manager github login --browser`.
+Начиная с 0.2.2 кнопка **Обновить приложение** доступна в **Настройках** и на экране первого запуска. Для приватного репозитория нужен Git for Windows со входом в GitHub через Git Credential Manager и правом чтения репозитория. Если потребуется, один раз выполните `git credential-manager github login --browser`.
 
-NetBridge pulls the `windows-updates` branch into a temporary directory, verifies the Ed25519 signature and offers **Install and restart** for newer versions. Save edits and disconnect before installing. [Update and recovery instructions](docs/UPDATES.md).
+Кнопка выполняет `git pull` из ветки `windows-updates` во временной папке и проверяет подпись Ed25519. Когда появится новая версия, сохраните изменения, отключите туннель и нажмите **Установить и перезапустить**. Обновление сохраняет предыдущие файлы в папке `.netbridge-backup-*` рядом с программой. [Устройство обновлений и восстановление](docs/UPDATES.md).
 
-## Building from Source
+## Сборка из исходного кода
 
-Requires Go `1.27.5` (matching [go.mod](go.mod)) on Windows `x64`.
+Требуется Go `1.27.5` (согласно [go.mod](go.mod)) на Windows `x64`.
 
 ```powershell
-# Release Portable ZIP + Linux server tarballs + SHA256SUMS.txt into dist/
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.2.3 -BuildServer
+# Сборка Release Portable ZIP + Linux-архивов сервера (.tar.gz) + SHA256SUMS.txt в каталог dist/
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.2.4 -BuildServer
 
-# Debug build
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.2.3
+# Отладочная сборка (Debug)
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.2.4
 ```
 
-See [docs/BUILD.md](docs/BUILD.md) for Inno Setup installer compilation, cross-compiling Linux server binaries, and running tests.
+Подробнее о сборке, Inno Setup и тестировании: [docs/BUILD.md](docs/BUILD.md).
 
-## Limitations
+## Ограничения проекта
 
-- **Not an anonymity tool:** NetBridge is designed for selective routing, not full-device anonymity or traffic-analysis resistance.
-- **Unlisted traffic is direct:** Domains outside your routing lists use your Windows adapter's regular DNS and connect directly without tunneling.
-- **IPv6 in Self-Hosted mode:** The Self-Hosted Hysteria 2 relay uses IPv4 outbound (`public-v4`). For selected domains, `AAAA` queries return empty `NOERROR` and Telegram IPv6 CIDRs are rejected locally so clients fall back cleanly to tunneled IPv4.
-- **VPN / FakeIP conflicts:** Running another TUN/VPN client that also allocates `198.18.0.0/15` or modifies Windows routing tables simultaneously can cause routing conflicts. See [docs/FAQ.md](docs/FAQ.md).
-- **No automatic reconnect loop:** If the remote server becomes unreachable or drops the tunnel, the session reports an error and must be reconnected manually.
-- In-app updates run on request in writable local folders. Use an installer to update a machine-wide installation in Program Files.
+- **Не средство анонимности:** NetBridge предназначен для выборочной маршрутизации, а не для скрытия метаданных всего трафика устройства.
+- **Обычный трафик идёт напрямую:** домены вне списков разрешаются через DNS сетевого адаптера Windows и подключаются напрямую.
+- **IPv6 в режиме Self-Hosted:** серверный Hysteria 2 использует только IPv4-выход (`public-v4`). Для выбранных доменов запросы `AAAA` получают пустой ответ `NOERROR`, а IPv6-диапазоны Telegram отклоняются локально для быстрого перехода на IPv4 в туннеле.
+- **Конфликты с другими VPN/FakeIP:** одновременный запуск других TUN/VPN-клиентов, использующих диапазон `198.18.0.0/15` или изменяющих таблицу маршрутизации Windows, может вызывать конфликты. См. [docs/FAQ.md](docs/FAQ.md).
+- **Нет автоматического переподключения:** при обрыве связи или недоступности сервера сеанс переходит в состояние ошибки и требует повторного запуска.
+- Встроенное обновление доступно по запросу в локальной папке с правом записи. Для общей установки в Program Files используйте новый установщик.
 
-## Privacy
+## Конфиденциальность
 
-NetBridge contains **no telemetry, analytics, or crash-reporting SDKs**. External connections made by the client and server components are strictly limited to:
-- Downloading pinned runtime components (`github.com`, `www.wintun.net`) on user action.
-- Connecting to the user's own configured VPS (SSH during setup/publish, Hysteria 2 / NaïveProxy / DoH during sessions).
-- Optional manual connectivity checks (`gstatic.com/generate_204`, `example.com`, `example.net`, and `www.youtube.com/generate_204` or `chatgpt.com` when the user clicks **Run check**).
-- Server-side upstream DNS queries (`1.1.1.1` Cloudflare and `dns10.quad9.net` Quad9 over DoH).
+В NetBridge **отсутствуют телеметрия, аналитика и автоматическая отправка отчётов об ошибках**. Все внешние сетевые запросы клиента и сервера подробно перечислены и подтверждены по исходному коду в [docs/PRIVACY.md](docs/PRIVACY.md). В клиентской (`level: "error"`) и серверных конфигурациях (`HYSTERIA_LOG_LEVEL=error`, `HYSTERIA_DISABLE_UPDATE_CHECK=1`, исключение HTTP-логов в Caddy) отключено журналирование посещаемых доменов и клиентских запросов.
 
-Both client (`sing-box` log level `error`) and server unit templates (`HYSTERIA_LOG_LEVEL=error`, `HYSTERIA_DISABLE_UPDATE_CHECK=1`, Caddy HTTP access/error log exclusion) minimize logging of visited domains and client IPs. Read the complete, code-verified privacy disclosure in [docs/PRIVACY.md](docs/PRIVACY.md).
+## Документация
 
-## Documentation
+- [Клиентская часть и безопасность](docs/CLIENT.md)
+- [Серверная часть (полная схема)](docs/SERVER.md) · [Эталонное развёртывание](server/DEPLOYMENT.md) · [Руководство по Smart DNS](server/README.md)
+- [Развёртывание Self-Hosted на чистом VPS](docs/SELFHOST.md)
+- [Сборка и упаковка](docs/BUILD.md)
+- [Настройка маршрутизации](docs/ROUTING.md) · [Источники списков доменов](server/DOMAIN-SOURCES.md)
+- [Конфиденциальность](docs/PRIVACY.md)
+- [FAQ и решение проблем](docs/FAQ.md)
+- [Обновление приложения и восстановление](docs/UPDATES.md)
+- [Политика безопасности](docs/SECURITY.md) · [Участие в разработке](docs/CONTRIBUTING.md) · [Кодекс поведения](docs/CODE_OF_CONDUCT.md) · [История изменений](docs/CHANGELOG.md)
 
-- [Client Architecture & Security](docs/CLIENT.md)
-- [Full VPS Server Guide](docs/SERVER.md) · [Russian Deployment Reference](server/DEPLOYMENT.md) · [Russian Smart DNS Guide](server/README.md)
-- [Self-Hosted VPS Deployment](docs/SELFHOST.md)
-- [Building & Packaging](docs/BUILD.md)
-- [Routing & Domain Lists](docs/ROUTING.md) · [Domain Sources](server/DOMAIN-SOURCES.md)
-- [Privacy Disclosure](docs/PRIVACY.md)
-- [FAQ & Troubleshooting](docs/FAQ.md)
-- [Security Policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
+## Лицензия
 
-## License
+NetBridge распространяется под лицензией **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)**. Полный текст см. в [LICENSE](LICENSE).
 
-NetBridge is licensed under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)**. See [LICENSE](LICENSE).
+Сведения о сторонних библиотеках, бинарных компонентах и их лицензиях приведены в [THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md) и SBOM [sbom.cdx.json](sbom.cdx.json).
 
-Third-party libraries and runtime-downloaded components are governed by their respective licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and the CycloneDX SBOM in [sbom.cdx.json](sbom.cdx.json).
+## Отказ от ответственности
 
-## Disclaimer
-
-NetBridge is an independent open-source project and is not affiliated with or endorsed by Google, OpenAI, Anthropic, Discord, Telegram, SagerNet, WireGuard LLC, or any other third-party service mentioned in domain presets or documentation. Users are responsible for complying with applicable laws and service terms.
+NetBridge — независимый проект с открытым исходным кодом. Он не связан с Google, OpenAI, Anthropic, Discord, Telegram, SagerNet, WireGuard LLC или другими упомянутыми организациями. Пользователь самостоятельно несёт ответственность за соблюдение применимого законодательства и условий использования подключаемых сервисов.
