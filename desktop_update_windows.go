@@ -32,11 +32,11 @@ func (d *desktop) updateDescription() string {
 	case errors.Is(err, errUpdateElevated):
 		return txt("Перезапустите NetBridge без прав администратора.", "Restart NetBridge without administrator privileges.")
 	case errors.Is(err, errUpdateGit):
-		return txt("Установите Git for Windows и повторите проверку.", "Install Git for Windows and try again.")
+		return txt("Для приватного репозитория нужен Git for Windows со входом в GitHub.", "Private repository updates require Git for Windows signed in to GitHub.")
 	case errors.Is(err, errUpdateLocation):
 		return txt("Установите NetBridge для текущего пользователя в локальную папку вне облачного диска.", "Install NetBridge for the current user in a local folder outside cloud storage.")
 	case errors.Is(err, errUpdatePull):
-		return txt("Проверьте сеть и доступ Git к xalanawer/net-bridge.", "Check your connection and Git access to xalanawer/net-bridge.")
+		return txt("Не удалось получить обновление с GitHub. Проверьте сеть и доступ к xalanawer/net-bridge.", "Could not fetch updates from GitHub. Check your network and access to xalanawer/net-bridge.")
 	case errors.Is(err, context.DeadlineExceeded):
 		return txt("GitHub не ответил вовремя. Повторите проверку.", "GitHub timed out. Try again.")
 	case errors.Is(err, errUpdateRollback):
@@ -54,7 +54,7 @@ func (d *desktop) updateDescription() string {
 		if d.update.candidate != nil {
 			return txt("Проверяем файлы перед перезапуском…", "Checking files before restart…")
 		}
-		return txt("Получаем подписанную сборку из GitHub…", "Fetching a signed build from GitHub…")
+		return txt("Проверяем обновления на GitHub…", "Checking GitHub for updates…")
 	}
 	if candidate := d.update.candidate; candidate != nil {
 		if d.state.Phase == "ready" || d.state.CanStop {

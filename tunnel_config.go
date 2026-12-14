@@ -21,7 +21,11 @@ const tunnelName = "NetBridge"
 const tunnelAddress = "172.29.164.1"
 const tunnelAddressIPv6 = "fd7a:746e:164::1"
 const tunnelResolver = "172.29.164.2"
-const tunnelMTU = 1350
+
+// 1280 satisfies IPv6's minimum MTU while keeping WebRTC/Discord video RTP
+// packets (<= 1200 bytes) inside a single Hysteria 2 QUIC datagram without
+// double-fragmentation on 1480-MTU ISP paths.
+const tunnelMTU = 1280
 const fakeIPv4 = "198.18.0.0/15"
 const fakeIPv6 = "2001:2::/48"
 const generalUDPTag = "vps-udp"
@@ -434,8 +438,12 @@ func hysteriaOutbound(profile *hysteriaProfile, tag string) (map[string]any, err
 	if err != nil {
 		return nil, err
 	}
+	// Enable Hysteria 2 Brutal congestion control with balanced defaults so
+	// real-time UDP uploads (e.g. Discord screen sharing) do not collapse under
+	// moderate international packet loss where standard QUIC BBR backs off.
 	return map[string]any{"type": "hysteria2", "tag": tag, "server": server.String(),
 		"server_port": profile.Port, "network": "udp", "password": profile.Password,
+		"up_mbps": 50, "down_mbps": 150,
 		"tls": map[string]any{"enabled": true, "server_name": profile.ServerName, "certificate": cleanPEM}}, nil
 }
 

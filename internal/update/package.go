@@ -76,6 +76,27 @@ func Sign(key ed25519.PrivateKey, ver string, data []byte) ([]byte, error) {
 	return []byte(ver + "\n" + base64.StdEncoding.EncodeToString(signature) + "\n"), nil
 }
 
+// SignatureVersion parses and validates the version header and signature syntax
+// before downloading an archive. Callers must still call Verify on the archive.
+func SignatureVersion(sig []byte) (string, error) {
+	if len(sig) == 0 || len(sig) > MaxSignature {
+		return "", ErrPackage
+	}
+	ver, raw, ok := strings.Cut(string(sig), "\n")
+	if !ok || !strings.HasSuffix(raw, "\n") {
+		return "", ErrPackage
+	}
+	if _, err := version(ver); err != nil {
+		return "", err
+	}
+	encoded := strings.TrimSuffix(raw, "\n")
+	decoded, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if err != nil || len(decoded) != ed25519.SignatureSize || base64.StdEncoding.EncodeToString(decoded) != encoded {
+		return "", ErrPackage
+	}
+	return ver, nil
+}
+
 // Verify before opening the ZIP. A replay must also pass Compare at install time.
 func Verify(pub ed25519.PublicKey, sig, data []byte) (string, error) {
 	if len(data) == 0 || len(data) > MaxArchive || len(sig) > MaxSignature || len(pub) != ed25519.PublicKeySize {

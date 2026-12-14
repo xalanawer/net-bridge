@@ -4,6 +4,12 @@ All notable changes to NetBridge are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.6] - 2026-12-14
+
+- Added built-in HTTPS update checks (`raw.githubusercontent.com`) so public users can update directly from the app without Git for Windows (checking ~95-byte `NetBridge.sig` before downloading `NetBridge.zip`, with automatic Git Credential Manager fallback for private repositories).
+- Improved Discord screen sharing and upload throughput on lossy international routes by enabling Hysteria 2 Brutal congestion control (`up_mbps: 50`, `down_mbps: 150`) and lowering Wintun MTU from `1350` to `1280` to avoid WebRTC UDP double-fragmentation.
+- Raised `netbridge-selfhost.service` `MemoryMax` from `128M` to `256M` for headroom under heavy streaming traffic.
+
 ## [0.2.5] - 2026-12-14
 
 - Bundled SHA-256-verified official `wintun.dll` (`0.14.1`) and `LICENSE-wintun.txt` into Windows release ZIP and Inno Setup installer at build/CI time (while keeping the Git source tree free of binaries).

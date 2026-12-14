@@ -11,6 +11,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,10 +29,12 @@ var updatePublicKey string
 
 const updateOrigin = "https://github.com/xalanawer/net-bridge.git"
 const updateBranch = "windows-updates"
+const updateRawBase = "https://raw.githubusercontent.com/xalanawer/net-bridge/refs/heads/" + updateBranch + "/"
 
 var (
 	errUpdateGit      = errors.New("missing Git for Windows")
 	errUpdatePull     = errors.New("cannot pull updates")
+	errUpdatePrivate  = errors.New("update channel requires authentication")
 	errUpdateElevated = errors.New("updates require an unelevated desktop")
 	errUpdateOlder    = errors.New("refusing an older version")
 	errUpdateCheck    = errors.New("update executable version check failed")
@@ -98,11 +102,115 @@ func pullUpdate(ctx context.Context, git, dir string) error {
 	return nil
 }
 
+func newUpdateHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout: 2 * time.Minute,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("too many redirects")
+			}
+			if req.URL.Scheme != "https" || req.URL.User != nil {
+				return errors.New("insecure update redirect")
+			}
+			return nil
+		},
+	}
+}
+
+func downloadUpdateFile(ctx context.Context, client *http.Client, targetURL string, maxBytes int64) ([]byte, int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("User-Agent", "NetBridge/"+appVersion)
+	req.Header.Set("Cache-Control", "no-cache")
+	req.Header.Set("Pragma", "no-cache")
+	resp, err := client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, 0, ctx.Err()
+		}
+		return nil, 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, resp.StatusCode, nil
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, resp.StatusCode, ctx.Err()
+		}
+		return nil, resp.StatusCode, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, resp.StatusCode, update.ErrPackage
+	}
+	return data, resp.StatusCode, nil
+}
+
+// fetchUpdateHTTP checks the signed update branch directly over HTTPS without
+// requiring Git for Windows. Only NetBridge.sig (~95 bytes) is fetched when the
+// client is already up to date. Returns tryGit=true when the repository appears
+// private (HTTP 401/403/404) or raw GitHub is unreachable.
+func fetchUpdateHTTP(ctx context.Context, client *http.Client, baseURL, current string, pubKey []byte) (*verifiedUpdate, bool, error) {
+	if _, err := update.Compare("0.0.0", current); err != nil {
+		return nil, false, err
+	}
+	sig, status, err := downloadUpdateFile(ctx, client, baseURL+update.SignatureName, update.MaxSignature)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return nil, false, err
+		}
+		return nil, true, errUpdatePull
+	}
+	if status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusNotFound {
+		return nil, true, errUpdatePrivate
+	}
+	if status != http.StatusOK {
+		return nil, true, errUpdatePull
+	}
+	ver, err := update.SignatureVersion(sig)
+	if err != nil {
+		return nil, false, err
+	}
+	cmp, err := update.Compare(ver, current)
+	if err != nil {
+		return nil, false, err
+	}
+	if cmp < 0 {
+		return nil, false, errUpdateOlder
+	}
+	if cmp == 0 {
+		return nil, false, nil
+	}
+	data, status, err := downloadUpdateFile(ctx, client, baseURL+update.ArchiveName, update.MaxArchive)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return nil, false, err
+		}
+		return nil, true, errUpdatePull
+	}
+	if status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusNotFound {
+		return nil, true, errUpdatePrivate
+	}
+	if status != http.StatusOK {
+		return nil, true, errUpdatePull
+	}
+	verified, err := verifyUpdateWithKey(pubKey, sig, data, current)
+	return verified, false, err
+}
+
 func verifyUpdate(sig, data []byte, current string) (*verifiedUpdate, error) {
 	pub, err := base64.StdEncoding.Strict().DecodeString(strings.TrimSpace(updatePublicKey))
 	if err != nil {
 		return nil, update.ErrPackage
 	}
+	return verifyUpdateWithKey(pub, sig, data, current)
+}
+
+func verifyUpdateWithKey(pub, sig, data []byte, current string) (*verifiedUpdate, error) {
 	ver, err := update.Verify(ed25519.PublicKey(pub), sig, data)
 	if err != nil {
 		return nil, err
@@ -120,15 +228,8 @@ func verifyUpdate(sig, data []byte, current string) (*verifiedUpdate, error) {
 	return &verifiedUpdate{ver, data, sig}, nil
 }
 
-func fetchUpdate(parent context.Context, current string) (*verifiedUpdate, error) {
-	if windows.GetCurrentProcessToken().IsElevated() {
-		return nil, errUpdateElevated
-	}
-	git, err := updateGitPath()
-	if err != nil {
-		return nil, err
-	}
-	if err = validateLocalToolsDir(os.TempDir()); err != nil {
+func fetchUpdateGit(ctx context.Context, git, current string) (*verifiedUpdate, error) {
+	if err := validateLocalToolsDir(os.TempDir()); err != nil {
 		return nil, errUpdateLocation
 	}
 	dir, err := os.MkdirTemp("", "netbridge-pull-*")
@@ -139,8 +240,6 @@ func fetchUpdate(parent context.Context, current string) (*verifiedUpdate, error
 	if err = validateLocalToolsDir(dir); err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
-	defer cancel()
 	if err = pullUpdate(ctx, git, dir); err != nil {
 		return nil, err
 	}
@@ -153,6 +252,30 @@ func fetchUpdate(parent context.Context, current string) (*verifiedUpdate, error
 		return nil, update.ErrPackage
 	}
 	return verifyUpdate(sig, data, current)
+}
+
+func fetchUpdate(parent context.Context, current string) (*verifiedUpdate, error) {
+	if windows.GetCurrentProcessToken().IsElevated() {
+		return nil, errUpdateElevated
+	}
+	pub, err := base64.StdEncoding.Strict().DecodeString(strings.TrimSpace(updatePublicKey))
+	if err != nil {
+		return nil, update.ErrPackage
+	}
+	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
+	defer cancel()
+	candidate, tryGit, httpErr := fetchUpdateHTTP(ctx, newUpdateHTTPClient(), updateRawBase, current, pub)
+	if !tryGit {
+		return candidate, httpErr
+	}
+	git, gitErr := updateGitPath()
+	if gitErr != nil {
+		if errors.Is(httpErr, errUpdatePrivate) {
+			return nil, errUpdateGit
+		}
+		return nil, httpErr
+	}
+	return fetchUpdateGit(ctx, git, current)
 }
 
 type updateStage struct {

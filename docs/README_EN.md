@@ -104,9 +104,12 @@ An Inno Setup script is provided at [scripts/installer.iss](../scripts/installer
 
 ## Updating the application
 
-Starting with 0.2.2, select **Settings → Update application** or use the welcome screen. Install Git for Windows with Git Credential Manager. For private access, sign in with an account that can read this repository using `git credential-manager github login --browser`.
+Select **Settings → Update application** or use the welcome screen.
 
-NetBridge pulls the `windows-updates` branch into a temporary directory, verifies the Ed25519 signature and offers **Install and restart** for newer versions. Save edits and disconnect before installing. [Update and recovery instructions](UPDATES.md).
+- **Public repository (no Git required):** NetBridge checks the signed `NetBridge.sig` (~95 bytes) over built-in HTTPS from the `windows-updates` branch and downloads `NetBridge.zip` only when a newer version is available.
+- **Private repository fallback:** If direct HTTPS returns `404`, NetBridge automatically falls back to **Git for Windows** with Git Credential Manager (`git credential-manager github login --browser`).
+
+Before installation, NetBridge verifies the Ed25519 signature with its embedded public key and offers **Install and restart** for newer versions. Save edits and disconnect before installing. [Update and recovery instructions](UPDATES.md).
 
 ## Building from Source
 
@@ -120,10 +123,10 @@ Requires Go `1.27.5` (matching [go.mod](../go.mod)) on Windows `x64`.
 
 ```powershell
 # Release Portable ZIP (with official wintun.dll) + Linux server tarballs + SHA256SUMS.txt into dist/
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.2.5 -BuildServer
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.2.6 -BuildServer
 
 # Debug build
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.2.5
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.2.6
 ```
 
 See [BUILD.md](BUILD.md) for Inno Setup installer compilation, cross-compiling Linux server binaries, and running tests.

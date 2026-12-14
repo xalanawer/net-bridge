@@ -2,14 +2,23 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	"github.com/xalanawer/net-bridge/internal/update"
 )
 
 func TestProtectUpdateProfile(t *testing.T) {
@@ -166,4 +175,98 @@ func TestSignedUpdateFromGitHub(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Log("verified git pull, signature, embedded version, update, backup and downgrade rejection")
+}
+
+func makeTestUpdateZip(t *testing.T, payload string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, name := range update.Files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(payload + ":" + name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestFetchUpdateHTTPS(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := makeTestUpdateZip(t, "v0.2.6")
+	sig, err := update.Sign(priv, "0.2.6", archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var zipHits atomic.Int32
+	var mode atomic.Int32 // 0=ok, 1=tamper zip, 2=404 private
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if mode.Load() == 2 {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		switch r.URL.Path {
+		case "/" + update.SignatureName:
+			_, _ = w.Write(sig)
+		case "/" + update.ArchiveName:
+			zipHits.Add(1)
+			if mode.Load() == 1 {
+				bad := slices.Clone(archive)
+				bad[len(bad)-1] ^= 0xff
+				_, _ = w.Write(bad)
+				return
+			}
+			_, _ = w.Write(archive)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	base := srv.URL + "/"
+
+	// Same version must not download NetBridge.zip.
+	if cand, tryGit, err := fetchUpdateHTTP(t.Context(), srv.Client(), base, "0.2.6", pub); cand != nil || tryGit || err != nil {
+		t.Fatalf("same version: cand=%v tryGit=%t err=%v", cand, tryGit, err)
+	}
+	if zipHits.Load() != 0 {
+		t.Fatalf("same version downloaded archive %d times", zipHits.Load())
+	}
+
+	// Older version must fail fast without downloading NetBridge.zip.
+	if cand, tryGit, err := fetchUpdateHTTP(t.Context(), srv.Client(), base, "0.2.7", pub); cand != nil || tryGit || !errors.Is(err, errUpdateOlder) {
+		t.Fatalf("older version: cand=%v tryGit=%t err=%v", cand, tryGit, err)
+	}
+	if zipHits.Load() != 0 {
+		t.Fatalf("older version downloaded archive %d times", zipHits.Load())
+	}
+
+	// Newer version must download and verify Ed25519 signature.
+	cand, tryGit, err := fetchUpdateHTTP(t.Context(), srv.Client(), base, "0.2.5", pub)
+	if err != nil || tryGit || cand == nil || cand.version != "0.2.6" {
+		t.Fatalf("upgrade failed: cand=%v tryGit=%t err=%v", cand, tryGit, err)
+	}
+	if zipHits.Load() != 1 {
+		t.Fatalf("expected 1 archive download, got %d", zipHits.Load())
+	}
+
+	// Tampered archive must be rejected without falling back to Git.
+	mode.Store(1)
+	if cand, tryGit, err := fetchUpdateHTTP(t.Context(), srv.Client(), base, "0.2.5", pub); cand != nil || tryGit || !errors.Is(err, update.ErrPackage) {
+		t.Fatalf("tampered archive: cand=%v tryGit=%t err=%v", cand, tryGit, err)
+	}
+
+	// Private repo (HTTP 404) must request Git fallback.
+	mode.Store(2)
+	if cand, tryGit, err := fetchUpdateHTTP(t.Context(), srv.Client(), base, "0.2.5", pub); cand != nil || !tryGit || !errors.Is(err, errUpdatePrivate) {
+		t.Fatalf("private repo 404: cand=%v tryGit=%t err=%v", cand, tryGit, err)
+	}
 }

@@ -42,7 +42,7 @@ NetBridge separates user interaction from privileged networking into two process
 ## Network Interfaces & Ports
 
 While connected in Global mode, `netbridge-sing-box.exe` creates:
-- **Wintun interface `NetBridge`:** `172.29.164.1/30` and IPv6 ULA `fd7a:746e:164::1/126` (capturing stray IPv6 DNS/traffic even on IPv4-only hosts), MTU `1350`, `mixed` stack, `auto_route`, `strict_route`.
+- **Wintun interface `NetBridge`:** `172.29.164.1/30` and IPv6 ULA `fd7a:746e:164::1/126` (capturing stray IPv6 DNS/traffic even on IPv4-only hosts), MTU `1280`, `mixed` stack, `auto_route`, `strict_route`.
 - **Leak & Protocol Controls:** DNS port `53` hijacked; DoT (`853`) rejected with `no_drop: true`; Firefox DoH canary (`use-application-dns.net`) answered with `NXDOMAIN`; LAN/RFC1918 bypass applied prior to `sniff`; protocol sniffing scoped to `[80, 443, 8080, 8443]` (`150ms`).
 - **FakeIP ranges & Cache:** `198.18.0.0/15` (and `2001:2::/48` in VPS mode when IPv6 is available), `rewrite_ttl: 1`, persisted in `%ProgramData%\NetBridge\state\fakeip-cache.db` (`store_fakeip: true`), with unmapped FakeIP packets rejected before `final: direct`.
 - **Loopback proxies:** HTTP on `127.0.0.1:8080` and SOCKS5 on `127.0.0.1:1080` (configurable via `httpPort` / `socksPort` `>= 1024` in profile JSON).

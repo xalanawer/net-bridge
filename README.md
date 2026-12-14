@@ -104,9 +104,12 @@ flowchart TD
 
 ## Как обновить приложение
 
-Начиная с 0.2.2 кнопка **Обновить приложение** доступна в **Настройках** и на экране первого запуска. Для приватного репозитория нужен Git for Windows со входом в GitHub через Git Credential Manager и правом чтения репозитория. Если потребуется, один раз выполните `git credential-manager github login --browser`.
+Кнопка **Обновить приложение** доступна в **Настройках** и на экране первого запуска.
 
-Кнопка выполняет `git pull` из ветки `windows-updates` во временной папке и проверяет подпись Ed25519. Когда появится новая версия, сохраните изменения, отключите туннель и нажмите **Установить и перезапустить**. Обновление сохраняет предыдущие файлы в папке `.netbridge-backup-*` рядом с программой. [Устройство обновлений и восстановление](docs/UPDATES.md).
+- **Для публичного репозитория Git не требуется:** приложение само по встроенному HTTPS проверяет подпись `NetBridge.sig` (~95 байт) в ветке `windows-updates` и скачивает `NetBridge.zip` только при появлении новой версии.
+- **Пока репозиторий приватный:** если прямой HTTPS недоступен (`404`), клиент автоматически использует **Git for Windows** с Git Credential Manager (`git pull`). При необходимости один раз выполните `git credential-manager github login --browser`.
+
+Перед установкой клиент проверяет подпись Ed25519 встроенным ключом. Когда появится новая версия, сохраните изменения, отключите туннель и нажмите **Установить и перезапустить**. Предыдущие файлы сохраняются в `.netbridge-backup-*` рядом с программой. [Устройство обновлений и восстановление](docs/UPDATES.md).
 
 ## Сборка из исходного кода
 
@@ -120,10 +123,10 @@ flowchart TD
 
 ```powershell
 # Сборка Release Portable ZIP (с официальным wintun.dll) + Linux-архивов сервера (.tar.gz) + SHA256SUMS.txt в каталог dist/
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.2.5 -BuildServer
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.2.6 -BuildServer
 
 # Отладочная сборка (Debug)
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.2.5
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.2.6
 ```
 
 Подробнее о сборке, Inno Setup и тестировании: [docs/BUILD.md](docs/BUILD.md).

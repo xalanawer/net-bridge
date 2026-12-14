@@ -7,13 +7,13 @@ This document accurately describes what data NetBridge handles, every network de
 - **No telemetry or analytics:** NetBridge contains no telemetry, analytics, usage tracking, advertising, or crash-reporting SDKs.
 - **No device identifiers:** NetBridge does not collect or transmit Windows machine GUIDs, hardware IDs, MAC addresses, or OS usernames to any third party.
 - **No update-check beacons:**
-  - The Windows desktop app checks for updates only on request. Git contacts `https://github.com/xalanawer/net-bridge.git` and Git Credential Manager may authenticate to GitHub. GitHub receives the request IP, Git client metadata and authenticated account if applicable. NetBridge sends no routing profile, saved connection key or domain list to the update repository.
+  - The Windows desktop app checks for updates only on request. It first checks `https://raw.githubusercontent.com/xalanawer/net-bridge/refs/heads/windows-updates/NetBridge.sig` over HTTPS (no Git required for public repositories), downloading `NetBridge.zip` only when a newer version exists; for private repositories it falls back to Git HTTPS (`https://github.com/xalanawer/net-bridge.git`) via Git Credential Manager. GitHub receives the request IP, client headers, and authenticated account if Git fallback is used. NetBridge sends no routing profile, saved connection key, or domain list to the update repository.
   - All Hysteria 2 server unit templates set `HYSTERIA_DISABLE_UPDATE_CHECK=1`, disabling Hysteria's default startup check to `api.hy2.io`.
 
 ## Complete Inventory of Network Connections
 
 ### Windows Client (`NetBridge.exe` & `netbridge-sing-box.exe`)
-0. **Application update (optional)** — Git HTTPS fetch of `windows-updates`. See [Updates](UPDATES.md) for local checkout and backup retention.
+0. **Application update (optional)** — Direct HTTPS check of `raw.githubusercontent.com` (`windows-updates`, with automatic Git HTTPS fallback for private repositories). See [Updates](UPDATES.md) for verification and backup retention.
 1. **Runtime component downloads (user-initiated on first connect / setup):**
    - `https://github.com/SagerNet/sing-box/releases/download/v1.14.7/sing-box-1.14.7-windows-amd64.zip`
    - `https://www.wintun.net/builds/wintun-0.14.1.zip` (only when no SHA-256-verified bundled `wintun.dll` is present next to `NetBridge.exe`; prebuilt release ZIP/installer packages bundle `wintun.dll` and do not contact `www.wintun.net`)

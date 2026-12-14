@@ -37,7 +37,7 @@ SystemCallFilter=~@privileged @resources
 UMask=0077
 Restart=on-failure
 RestartSec=3s
-MemoryMax=128M
+MemoryMax=256M
 TasksMax=64
 LimitNOFILE=8192
 
