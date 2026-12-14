@@ -109,7 +109,7 @@ func (d *desktop) drawWelcome(u *anyui.UI) {
 						c.DrawRoundedBox(emblem, u.ScaleF(16), uiPalette.BgElevated, 1.2, uiPalette.BorderHover)
 						pad := u.Scale(14).Int()
 						c.DrawImage(anyui.Rect{X: emblem.X + pad, Y: emblem.Y + pad, W: emblem.W - pad*2, H: emblem.H - pad*2}, d.logo, anyui.ScaleFit)
-					}, anyui.FillWidth(), anyui.Height(156))
+					}, anyui.FillWidth(), anyui.Height(112))
 
 					u.ColumnCentered(spaceSM, func() {
 						u.Label("NetBridge", anyui.FontSize(28), anyui.Bold(),

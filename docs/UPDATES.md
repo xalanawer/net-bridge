@@ -33,10 +33,10 @@ git ls-remote https://github.com/xalanawer/net-bridge.git refs/heads/windows-upd
 
 Изменения в `main` сами по себе не выпускают обновление. Для следующей версии повысьте номер, проверьте CI, соберите чистый коммит, сверьте контрольные суммы и проверьте ZIP. Для подписи требуется исходная учётная запись Windows с доступом к `%LOCALAPPDATA%\NetBridgeReleaseSigning\windows-ed25519.dpapi`. В репозитории хранится только открытый ключ `update_key.pub`. Защитите профиль Windows и его резервную копию. Копии файла DPAPI самой по себе может быть недостаточно для восстановления на другом компьютере. При утрате ключа потребуется доверенная ручная переустановка с новым открытым ключом.
 
-Пример подготовки следующего пакета на машине подписи для версии 0.2.3 из корня проверенного дерева:
+Пример подготовки следующего пакета на машине подписи для версии 0.2.4 из корня проверенного дерева:
 
 ```powershell
-$version = '0.2.3'
+$version = '0.2.4'
 $package = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
 ./scripts/build.ps1 -Version $version -BuildServer -BuildInstaller
 go run ./scripts/signupdate.go -version $version -zip "dist/NetBridge-$version-windows-amd64.zip" -out $package

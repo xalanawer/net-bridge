@@ -63,7 +63,7 @@ flowchart TD
 
 ## Установка
 
-Пока репозиторий приватный, для первой установки используйте проверенную сборку из `dist` или [соберите её локально](docs/BUILD.md). Публичного выпуска 0.2.2 пока нет.
+Пока репозиторий приватный, для первой установки используйте проверенную сборку из `dist` или [соберите её локально](docs/BUILD.md). Публичного выпуска 0.2.3 пока нет.
 
 ### Портативный ZIP-архив (Windows)
 1. Скачайте `NetBridge-<version>-windows-amd64.zip` и `SHA256SUMS.txt` из раздела Releases.
@@ -114,10 +114,10 @@ flowchart TD
 
 ```powershell
 # Сборка Release Portable ZIP + Linux-архивов сервера (.tar.gz) + SHA256SUMS.txt в каталог dist/
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.2.2 -BuildServer
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.2.3 -BuildServer
 
 # Отладочная сборка (Debug)
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.2.2
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.2.3
 ```
 
 Подробнее о сборке, Inno Setup и тестировании: [docs/BUILD.md](docs/BUILD.md).

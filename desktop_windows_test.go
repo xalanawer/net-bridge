@@ -449,6 +449,9 @@ func TestDesktopVisualCaptureAndBenchmark(t *testing.T) {
 	// Wide RU (820x580 @ 100%)
 	d, hl, cleanup := makeEnv(defaultWindowWidth, defaultWindowHeight, 1.0, langRU)
 	snap(hl, "wide_ru_01_welcome")
+	d.update.candidate = &verifiedUpdate{version: "1.2.3"}
+	snap(hl, "wide_ru_01_available_update")
+	d.update = appUpdateState{}
 	d.openSetup(pageChoose)
 	snap(hl, "wide_ru_02_choose")
 	d.openSetup(pageKey)

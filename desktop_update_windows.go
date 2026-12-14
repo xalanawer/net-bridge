@@ -60,7 +60,7 @@ func (d *desktop) updateDescription() string {
 		if d.state.Phase == "ready" {
 			return txt("Отключитесь для установки версии ", "Disconnect to install version ") + candidate.version
 		}
-		return fmt.Sprintf(txt("Доступна версия %s. После установки приложение перезапустится.", "Version %s is available. The app will restart after installation."), candidate.version)
+		return fmt.Sprintf(txt("Доступна версия %s.", "Version %s is available."), candidate.version)
 	}
 	if d.update.checked {
 		return txt("Установлена последняя версия.", "You have the latest version.")

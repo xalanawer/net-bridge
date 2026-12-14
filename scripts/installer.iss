@@ -3,10 +3,10 @@
 ; binaries (sing-box and Wintun are downloaded on demand with SHA-256 verification).
 
 #ifndef AppVersion
-  #define AppVersion "0.2.2"
+  #define AppVersion "0.2.3"
 #endif
 #ifndef AppFileVersion
-  #define AppFileVersion "0.2.2.0"
+  #define AppFileVersion "0.2.3.0"
 #endif
 #ifndef DistDir
   #define DistDir "..\dist"

@@ -63,7 +63,7 @@ flowchart TD
 
 ## Installation
 
-While the repository is private, use a verified local build from `dist` or [build from source](docs/BUILD.md) for the initial install. Version 0.2.2 has no public release yet.
+While the repository is private, use a verified local build from `dist` or [build from source](docs/BUILD.md) for the initial install. Version 0.2.3 has no public release yet.
 
 ### Portable ZIP (Windows)
 1. Download `NetBridge-<version>-windows-amd64.zip` and `SHA256SUMS.txt` from Releases.
@@ -114,10 +114,10 @@ Requires Go `1.27.5` (matching [go.mod](go.mod)) on Windows `x64`.
 
 ```powershell
 # Release Portable ZIP + Linux server tarballs + SHA256SUMS.txt into dist/
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.2.2 -BuildServer
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.2.3 -BuildServer
 
 # Debug build
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.2.2
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.2.3
 ```
 
 See [docs/BUILD.md](docs/BUILD.md) for Inno Setup installer compilation, cross-compiling Linux server binaries, and running tests.
