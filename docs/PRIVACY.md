@@ -1,0 +1,54 @@
+# Privacy Disclosure
+
+This document accurately describes what data NetBridge handles, every network destination contacted by client and server components, and what logs may be written. All statements below are verified directly against the NetBridge source code and server configurations.
+
+## Telemetry and Analytics
+
+- **No telemetry or analytics:** NetBridge contains no telemetry, analytics, usage tracking, advertising, or crash-reporting SDKs.
+- **No device identifiers:** NetBridge does not collect or transmit Windows machine GUIDs, hardware IDs, MAC addresses, or OS usernames to any third party.
+- **No update-check beacons:**
+  - The Windows desktop app does not phone home to check for updates.
+  - All Hysteria 2 server unit templates set `HYSTERIA_DISABLE_UPDATE_CHECK=1`, disabling Hysteria's default startup check to `api.hy2.io`.
+
+## Complete Inventory of Network Connections
+
+### Windows Client (`NetBridge.exe` & `netbridge-sing-box.exe`)
+1. **Runtime component downloads (user-initiated on first connect / setup):**
+   - `https://github.com/SagerNet/sing-box/releases/download/v1.14.7/sing-box-1.14.7-windows-amd64.zip`
+   - `https://www.wintun.net/builds/wintun-0.14.1.zip`
+2. **User-configured VPS connections:**
+   - **Self-Hosted setup/management:** SSH (`TCP/22` or custom SSH port) to the IPv4 entered by the user (host-key SHA-256 pinned).
+   - **Self-Hosted tunnel:** Hysteria 2 (`UDP/443` or custom port) to the user's VPS.
+   - **Full VPS mode:** HTTPS/DoH + NaïveProxy CONNECT + SmartDNS SNI (`TCP/443`), optional Hysteria 2 (`UDP/443`, `UDP/8443`), and SSH route publishing (`ssh.exe` / `UpdateNetBridgeDomains.bat`) to the user's VPS.
+3. **Unlisted domains (direct traffic):**
+   - Domains **not** in your `DNS & SNI` or `Proxy` lists are resolved by your Windows network adapter's standard DNS (`network-dns`, typically your ISP or router DNS) and connected directly. Your ISP/network sees DNS queries and connections for unlisted domains.
+4. **Manual connectivity check, Tests tab, and Self-Hosted key probe:**
+   - When importing or deploying a Self-Hosted key (`probeSelfHost`), NetBridge stages verified `netbridge-sing-box.exe` + `libcronet.dll` into an isolated temporary directory and sends `HEAD` probes through the relay to `https://www.gstatic.com/generate_204`, `https://example.com/`, or `https://example.net/` until one responds with HTTP 2xx/3xx.
+   - When the user manually clicks **Run check** (`checkGlobal`), NetBridge resolves and checks `www.iana.org` (direct check) and `www.youtube.com/generate_204` or `chatgpt.com` if present in your routing rules (TUN check).
+   - When the user manually clicks **Run tests** on the **Tests** tab (`service_checks_windows.go`), NetBridge sends `HEAD` requests to 11 hardcoded endpoints (`gemini.google.com`, `chatgpt.com`, `claude.ai`, `grok.com`, `www.patreon.com`, `www.youtube.com`, `open.spotify.com`, `www.tiktok.com`, `copilot.microsoft.com`, `huggingface.co`, `discord.com`) to measure reachability and latency. Nothing is sent automatically unless you trigger the test.
+
+### Server Components (User's Linux VPS)
+1. **Self-Hosted installer (`install.py`, during install/reinstall only):**
+   - Downloads pinned `hysteria-linux-amd64` (`github.com/apernet/hysteria`) and `dnsproxy-linux-amd64` (`github.com/AdguardTeam/dnsproxy`).
+2. **Upstream DNS providers (`dnsproxy` on VPS):**
+   - Selected domain DNS queries forwarded to your VPS are resolved upstream via DNS-over-HTTPS to **Cloudflare (`https://1.1.1.1/dns-query`)** and **Quad9 (`https://dns10.quad9.net/dns-query`)**. Those third-party recursive resolvers receive DNS queries originating from your VPS IP (not your home IP).
+3. **Certificate renewal (Full VPS mode only):**
+   - Caddy contacts Let's Encrypt ACME servers periodically to renew the TLS certificate for your DoH hostname.
+
+## Logging & Local Data Storage
+
+### Windows Client
+- **Runtime `sing-box` logs:** Configured at `"level": "error"` and streamed in memory via an internal ring tail (`runtimeLogTail`, max 64 KiB) rather than writing log files to disk. Normal visited domain history is **not** written to disk.
+- **FakeIP persistence cache (`%ProgramData%\NetBridge\state\fakeip-cache.db`):** While TUN mode runs (`store_fakeip: true`), `sing-box` persists FakeIP domain-to-synthetic-IP mappings in a bbolt database inside the Administrator-only `%ProgramData%\NetBridge\state` directory so connections survive adapter restarts. This file is removed during `--uninstall-cleanup`.
+- **In-memory Activity Log:** The GUI's Activity tab keeps up to 250 high-level lifecycle messages (connect/disconnect/errors/check results) in RAM only; it is cleared when the app closes and does not record visited URLs.
+- **Credentials & Profile:**
+  - Encrypted credentials (`*.dpapi`) are stored under `%LOCALAPPDATA%\NetBridge\` using per-user Windows DPAPI (`CryptProtectData` with application-specific entropy for keys, with transparent read fallback for legacy profiles).
+  - Plaintext domain lists, non-secret ports, and saved profile metadata (profile display names, VPS IP/port, timestamps, and aggregate byte counters `bytesRx`/`bytesTx`) live in `client.local.json` or `%LOCALAPPDATA%\NetBridge\client.json`.
+  - If you manually enter a password inside `httpsProxy` or a secret DoH URL token inside `client.json`, treat that JSON file as a secret.
+
+### Linux VPS
+- **Hysteria 2:** Configured with `HYSTERIA_LOG_LEVEL=error`. Connection/domain visit logs (`reqAddr`) are not recorded in normal operation.
+- **AdGuard `dnsproxy`:** Systemd unit templates set `StandardOutput=null` and `StandardError=null` so upstream exchange errors containing queried domain names are never written to `journald`.
+- **Caddy (Full VPS):** Example configurations exclude `http.log.access`, `http.log.error`, `http.handlers.reverse_proxy`, and `http.handlers.forward_proxy` from journald so client IPs, requested hosts, URIs, and User-Agents are not written to logs.
+- **SmartDNS (`server/smartdns`):** Logs only startup listener addresses and rule reload/rejection notices; it does not log per-query domains or SNI hostnames.
+- **systemd journald:** Operators are advised to set `SystemMaxUse` (e.g., `200M`) and `MaxRetentionSec` (e.g., `14day`) in `/etc/systemd/journald.conf.d/`.

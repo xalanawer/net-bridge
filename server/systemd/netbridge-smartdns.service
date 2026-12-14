@@ -1,0 +1,45 @@
+[Unit]
+Description=NetBridge Smart DNS and SNI relay
+Requires=netbridge-dns-cache.service
+After=netbridge-dns-cache.service
+
+[Service]
+# Two mutually exclusive DoH modes:
+# 1. Tokenized DoH (Caddyfile.doh.example): keep LoadCredential and -credential.
+# 2. Trusted IP-ACL frontend (Caddyfile.ingress.example / Caddyfile.naive.example):
+#    remove LoadCredential and replace -credential ... with -allow-plain-doh.
+# Add -publish once public SNI verification succeeds.
+LoadCredential=doh-token:/etc/netbridge-smartdns/doh-token
+ExecStart=/opt/netbridge-smartdns/smartdns -rules /etc/netbridge-smartdns/routes.json -credential /run/credentials/netbridge-smartdns.service/doh-token
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2s
+DynamicUser=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077
+LimitNOFILE=4096
+TasksMax=64
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

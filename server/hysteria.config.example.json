@@ -1,0 +1,37 @@
+{
+  "listen": "203.0.113.10:443",
+  "tls": {
+    "cert": "/run/credentials/netbridge-hysteria.service/server.crt",
+    "key": "/run/credentials/netbridge-hysteria.service/server.key"
+  },
+  "auth": {
+    "type": "password",
+    "password": "CHANGE_ME_STRONG_RANDOM_PASSWORD"
+  },
+  "masquerade": {
+    "type": "string",
+    "string": {
+      "content": "Not Found",
+      "headers": {"content-type": "text/plain"},
+      "statusCode": 404
+    }
+  },
+  "resolver": {
+    "type": "udp",
+    "udp": {"addr": "127.0.0.1:18055", "timeout": "5s"}
+  },
+  "udpIdleTimeout": "60s",
+  "outbounds": [
+    {"name": "public-v4", "type": "direct", "direct": {"mode": "4"}},
+    {"name": "selected-v4", "type": "direct", "direct": {"mode": "4"}}
+  ],
+  "acl": {
+    "rules": [
+      {"outbound": "reject", "match": "proto != \"udp\" || dst.port == 53"},
+      {"outbound": "reject", "match": "cidr(\"0.0.0.0/8\") || cidr(\"10.0.0.0/8\") || cidr(\"100.64.0.0/10\") || cidr(\"127.0.0.0/8\") || cidr(\"169.254.0.0/16\") || cidr(\"172.16.0.0/12\") || cidr(\"192.0.0.0/24\") || cidr(\"192.0.2.0/24\") || cidr(\"192.88.99.0/24\") || cidr(\"192.168.0.0/16\") || cidr(\"198.18.0.0/15\") || cidr(\"198.51.100.0/24\") || cidr(\"203.0.113.0/24\") || cidr(\"203.0.113.10/32\") || cidr(\"224.0.0.0/3\") || cidr(\"::/128\") || cidr(\"::1/128\") || cidr(\"fc00::/7\") || cidr(\"fe80::/10\") || cidr(\"ff00::/8\")"},
+      {"outbound": "public-v4", "match": "domain(\"stun.cloudflare.com\") && dst.port == 3478"},
+      {"outbound": "public-v4", "match": "cidr(\"91.108.4.0/22\") || cidr(\"91.108.8.0/22\") || cidr(\"91.108.12.0/22\") || cidr(\"91.108.16.0/22\") || cidr(\"91.108.20.0/22\") || cidr(\"91.108.56.0/22\") || cidr(\"149.154.160.0/20\") || cidr(\"185.76.151.0/24\") || cidr(\"91.105.192.0/23\") || cidr(\"95.161.64.0/20\")"},
+      {"outbound": "reject", "match": "true"}
+    ]
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "ipv4": "203.0.113.10",
+  "ipv6": "",
+  "exact": [
+    "accounts.google.com",
+    "api.openai.com",
+    "api.anthropic.com",
+    "gemini.google.com"
+  ],
+  "suffix": [
+    "chatgpt.com",
+    "openai.com",
+    "claude.ai",
+    "antigravity.google"
+  ],
+  "exclude": [],
+  "allowedClients": [
+    "203.0.113.20/32"
+  ]
+}

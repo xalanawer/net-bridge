@@ -1,0 +1,16 @@
+# Источники правил NetBridge
+
+Предустановки описывают публично известные имена интерфейсов, авторизации, API и доставки ресурсов. Поставщики могут менять адреса и добавлять зависимости.
+
+| Группа | Покрытие | Источники |
+| --- | --- | --- |
+| DNS · ChatGPT и Codex | Веб, OpenAI API, авторизация, WebSocket Codex, статические ресурсы и файлы | [OpenAI network recommendations](https://help.openai.com/en/articles/9247338-network-recommendations-for-chatgpt-errors-on-web-and-apps) |
+| DNS · Gemini и Antigravity | Веб-приложение Gemini, его API и статика, Gemini API, AI Studio, OAuth, Cloud Code, публичные и региональные Antigravity API, обновления | [Gemini App firewall settings](https://knowledge.workspace.google.com/admin/generative-ai/gemini-app/gemini-app-firewall-settings), [Netskope](https://docs.netskope.com/en/inline-app-connector-release-ac-137-0-0), [Netify](https://www.netify.ai/resources/applications/gemini), [Domain List Community](https://github.com/v2fly/domain-list-community/blob/master/data/google-deepmind), [Gemini API](https://ai.google.dev/gemini-api/docs/get-started), [Antigravity Enterprise](https://antigravity.google/docs/enterprise?app=antigravity-ide-), [Google Cloud network endpoints](https://docs.cloud.google.com/docs/security/compliance/deploy-antigravity-us-public-sector) |
+| DNS · Claude и Claude Code | Claude API, Console, OAuth и SSO, hCaptcha, загрузки, MCP, артефакты и браузерный мост | [Claude Code network configuration](https://code.claude.com/docs/en/network-config), [Claude API](https://platform.claude.com/docs/en/api/overview) |
+| DNS · Grok | Grok, xAI API и Console, авторизация, медиа и пользовательские файлы | [Grok API reference](https://docs.grok.com/developers/rest-api-reference/inference), [перечень наблюдаемых хостов клиента](https://techdevnotes.com/apps/android/grok/ai.x.grok/tech-stack) |
+| Proxy · YouTube | Веб, короткие ссылки, встроенный плеер, API, видео, изображения и каналы | [YouTube policy domains](https://knowledge.workspace.google.com/admin/youtube/control-youtube-content-available-to-users), [YouTube embed domains](https://support.google.com/youtube/answer/171780), [YouTube delivery domains](https://www.cisco.com/c/en/us/support/docs/security/umbrella/224706-add-required-domains-to-allow-list-for.pdf) |
+| Proxy · Telegram | Telegram Web, Bot API, короткие ссылки, Telegraph, медиа и IP-адреса дата-центров | [Telegram-owned domains](https://core.telegram.org/bug-bounty), [deep links](https://core.telegram.org/api/links), [адреса Telegram](https://core.telegram.org/resources/cidr.txt), [MTProto DC discovery](https://core.telegram.org/api/datacenter) |
+
+Широкие общие зоны `google.com`, `googleapis.com` и `cloudflare.com` не включены целиком. Подтверждённые имена OAuth, CAPTCHA и ресурсов указываются отдельно. Для сторонних GitHub-репозиториев и внешних MCP-серверов используются их собственные адреса и общий прямой маршрут. В предустановке Grok покрыты отдельное приложение и API. Встроенный Grok на `x.com` потребует маршрута всего хоста `x.com`, поскольку DNS и SNI не различают пути URL.
+
+Серверный DNS-список хранится в [routes.example.json](smartdns/routes.example.json). Предустановка Proxy хранится в [proxy_domains.txt](../proxy_domains.txt), адреса Telegram — в [telegram_networks.txt](../telegram_networks.txt).

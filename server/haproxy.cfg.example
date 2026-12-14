@@ -1,0 +1,32 @@
+global
+    maxconn 320
+
+defaults
+    mode tcp
+    option clitcpka
+    option srvtcpka
+    timeout connect 3s
+    timeout client 30s
+    timeout server 30s
+    timeout tunnel 10m
+
+frontend netbridge_tls
+    # Replace 203.0.113.10 with your server's public IPv4 address.
+    bind 203.0.113.10:443
+    stick-table type ipv6 size 100k expire 10m store conn_cur
+    acl approved_client src -f /etc/netbridge-smartdns/client-cidrs
+    tcp-request connection reject unless approved_client
+    tcp-request connection track-sc0 src
+    tcp-request connection reject if { sc_conn_cur(0) gt 64 }
+    tcp-request inspect-delay 5s
+    tcp-request content accept if { req.ssl_hello_type 1 } { req.ssl_sni -m found }
+    tcp-request content reject if { req.ssl_hello_type 1 } !{ req.ssl_sni -m found }
+    tcp-request content reject if WAIT_END
+    use_backend doh_tls if { req.ssl_sni -i dns.example.com }
+    default_backend sni_relay
+
+backend doh_tls
+    server caddy 127.0.0.1:18444
+
+backend sni_relay
+    server smartdns 127.0.0.1:18443

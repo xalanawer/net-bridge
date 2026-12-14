@@ -1,0 +1,358 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "version": 1,
+  "metadata": {
+    "component": {
+      "type": "application",
+      "bom-ref": "pkg:golang/github.com/xalanawer/net-bridge@0.2.1",
+      "name": "NetBridge",
+      "version": "0.2.1",
+      "purl": "pkg:golang/github.com/xalanawer/net-bridge@0.2.1",
+      "description": "Selective routing, encrypted DNS, and Self-Hosted relay client and server suite",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-3.0-or-later"
+          }
+        }
+      ]
+    }
+  },
+  "components": [
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/kirpicheff/anyui@v0.8.21",
+      "name": "github.com/kirpicheff/anyui",
+      "version": "v0.8.21",
+      "scope": "required",
+      "purl": "pkg:golang/github.com/kirpicheff/anyui@v0.8.21",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/miekg/dns@v1.1.74",
+      "name": "github.com/miekg/dns",
+      "version": "v1.1.74",
+      "scope": "required",
+      "purl": "pkg:golang/github.com/miekg/dns@v1.1.74",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/golang.org/x/crypto@v0.60.0",
+      "name": "golang.org/x/crypto",
+      "version": "v0.60.0",
+      "scope": "required",
+      "purl": "pkg:golang/golang.org/x/crypto@v0.60.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/golang.org/x/net@v0.64.0",
+      "name": "golang.org/x/net",
+      "version": "v0.64.0",
+      "scope": "required",
+      "purl": "pkg:golang/golang.org/x/net@v0.64.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/golang.org/x/sys@v0.50.0",
+      "name": "golang.org/x/sys",
+      "version": "v0.50.0",
+      "scope": "required",
+      "purl": "pkg:golang/golang.org/x/sys@v0.50.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/golang.org/x/image@v0.48.0",
+      "name": "golang.org/x/image",
+      "version": "v0.48.0",
+      "scope": "required",
+      "purl": "pkg:golang/golang.org/x/image@v0.48.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/golang.org/x/text@v0.44.0",
+      "name": "golang.org/x/text",
+      "version": "v0.44.0",
+      "scope": "required",
+      "purl": "pkg:golang/golang.org/x/text@v0.44.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/godbus/dbus/v5@v5.2.4",
+      "name": "github.com/godbus/dbus/v5",
+      "version": "v5.2.4",
+      "scope": "optional",
+      "purl": "pkg:golang/github.com/godbus/dbus/v5@v5.2.4",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-2-Clause"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/jezek/xgb@v1.3.1",
+      "name": "github.com/jezek/xgb",
+      "version": "v1.3.1",
+      "scope": "optional",
+      "purl": "pkg:golang/github.com/jezek/xgb@v1.3.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        }
+      ]
+    },
+    {
+      "type": "application",
+      "bom-ref": "pkg:github/SagerNet/sing-box@v1.14.7",
+      "name": "sing-box",
+      "version": "v1.14.7",
+      "scope": "optional",
+      "description": "User-downloaded at runtime (not bundled); GPL-3.0-or-later with Section 7 trademark/association notice; binary SHA-256 314ef85ceff7a847c8c44d99cbfabfb906b1c00e227655ad38b1dbbb2aa563a3",
+      "purl": "pkg:github/SagerNet/sing-box@v1.14.7",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "61b1041bf371c8c275fca15987419110a1a4f4fae3221d89b40c6b4b84cb9924"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-3.0-or-later"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:generic/libcronet@sing-box-v1.14.7",
+      "name": "libcronet.dll",
+      "version": "sing-box-v1.14.7",
+      "scope": "optional",
+      "description": "Sidecar DLL extracted from official SagerNet sing-box v1.14.7 archive (not bundled); verified by pinned SHA-256",
+      "purl": "pkg:generic/libcronet@sing-box-v1.14.7",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "605af9efeb8daeab3926f6c3f34e0f075edf31645e2952be2e2a5dca13a97fc2"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:generic/wintun@0.14.1",
+      "name": "Wintun",
+      "version": "0.14.1",
+      "scope": "optional",
+      "description": "User-downloaded at runtime (not bundled); WireGuard signed prebuilt binary (wintun.dll SHA-256 e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce)",
+      "purl": "pkg:generic/wintun@0.14.1?download_url=https://www.wintun.net/builds/wintun-0.14.1.zip",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "WireGuard Prebuilt Binaries License"
+          }
+        }
+      ]
+    },
+    {
+      "type": "application",
+      "bom-ref": "pkg:github/apernet/hysteria@v2.14.0",
+      "name": "Hysteria 2",
+      "version": "v2.14.0",
+      "scope": "optional",
+      "description": "Linux server binary installed onto VPS by server/selfhost/install.py",
+      "purl": "pkg:github/apernet/hysteria@v2.14.0",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "application",
+      "bom-ref": "pkg:github/AdguardTeam/dnsproxy@v0.87.1",
+      "name": "AdGuard dnsproxy",
+      "version": "v0.87.1",
+      "scope": "optional",
+      "description": "Linux server binary installed onto VPS by server/selfhost/install.py (extracted binary SHA-256 30d65af72d0fb8c127e39b23b7dcb77900169ae59eef22703c16395c9f461fe8)",
+      "purl": "pkg:github/AdguardTeam/dnsproxy@v0.87.1",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "44dbf6dd02085f669829072abb8af9c4bcc6a3db4f079e4c102a4b3439b6a1bc"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ]
+    },
+    {
+      "type": "application",
+      "bom-ref": "pkg:github/caddyserver/caddy@v2.11.9",
+      "name": "Caddy",
+      "version": "v2.11.9",
+      "scope": "optional",
+      "description": "Optional Full VPS TLS/DoH frontend installed by server operator",
+      "purl": "pkg:github/caddyserver/caddy@v2.11.9",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:github/klzgrad/forwardproxy@e747854e7874",
+      "name": "caddy-forwardproxy",
+      "version": "e747854e7874",
+      "scope": "optional",
+      "description": "Optional Caddy module for Full VPS NaiveProxy CONNECT ingress",
+      "purl": "pkg:github/klzgrad/forwardproxy@e747854e7874",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ]
+    },
+    {
+      "type": "application",
+      "bom-ref": "pkg:generic/haproxy@2.8",
+      "name": "HAProxy",
+      "version": "2.8",
+      "scope": "optional",
+      "description": "Optional Full VPS L4 TCP/SNI ingress installed from OS package repository",
+      "purl": "pkg:generic/haproxy@2.8",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-or-later"
+          }
+        }
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "pkg:golang/github.com/xalanawer/net-bridge@0.2.1",
+      "dependsOn": [
+        "pkg:golang/github.com/kirpicheff/anyui@v0.8.21",
+        "pkg:golang/github.com/miekg/dns@v1.1.74",
+        "pkg:golang/golang.org/x/crypto@v0.60.0",
+        "pkg:golang/golang.org/x/net@v0.64.0",
+        "pkg:golang/golang.org/x/sys@v0.50.0"
+      ]
+    },
+    {
+      "ref": "pkg:golang/github.com/kirpicheff/anyui@v0.8.21",
+      "dependsOn": [
+        "pkg:golang/golang.org/x/image@v0.48.0",
+        "pkg:golang/golang.org/x/text@v0.44.0",
+        "pkg:golang/golang.org/x/sys@v0.50.0",
+        "pkg:golang/github.com/godbus/dbus/v5@v5.2.4",
+        "pkg:golang/github.com/jezek/xgb@v1.3.1"
+      ]
+    },
+    {
+      "ref": "pkg:golang/golang.org/x/net@v0.64.0",
+      "dependsOn": [
+        "pkg:golang/golang.org/x/text@v0.44.0"
+      ]
+    },
+    {
+      "ref": "pkg:golang/golang.org/x/crypto@v0.60.0",
+      "dependsOn": [
+        "pkg:golang/golang.org/x/sys@v0.50.0"
+      ]
+    },
+    {
+      "ref": "pkg:golang/github.com/miekg/dns@v1.1.74",
+      "dependsOn": [
+        "pkg:golang/golang.org/x/net@v0.64.0",
+        "pkg:golang/golang.org/x/sys@v0.50.0"
+      ]
+    }
+  ]
+}

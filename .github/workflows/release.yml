@@ -1,0 +1,202 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Pre-Release Verification
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b # v5.4.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-python@8d9ed9ac5c53483de85588cdf95a591a75ab59f9 # v5.5.0
+        with:
+          python-version: "3.12"
+      - name: Verify formatting, SBOM parity, Go server tests, and Python installer tests
+        run: |
+          test -z "$(gofmt -l .)"
+          go mod verify
+          python3 - <<'PY'
+          import ast, json, re
+          from pathlib import Path
+          gomod = Path("go.mod").read_text(encoding="utf-8")
+          mods = set(re.findall(r"^\t([^\s]+)\s+(v[^\s]+)", gomod, re.M))
+          sbom_text = Path("sbom.cdx.json").read_text(encoding="utf-8")
+          sbom = json.loads(sbom_text)
+          sbom_mods = {(c["name"], c["version"]) for c in sbom["components"] if c.get("purl", "").startswith("pkg:golang/")}
+          if mods != sbom_mods:
+              raise SystemExit(f"SBOM/go.mod mismatch:\n  missing in SBOM: {mods - sbom_mods}\n  extra in SBOM: {sbom_mods - mods}")
+          tools_text = Path("tools.go").read_text(encoding="utf-8")
+          for digest in re.findall(r"\b[0-9a-f]{64}\b", tools_text):
+              if digest not in sbom_text:
+                  raise SystemExit(f"tools.go digest missing in sbom.cdx.json: {digest}")
+          inst = ast.parse(Path("server/selfhost/install.py").read_text(encoding="utf-8"))
+          for node in inst.body:
+              if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                  name = node.targets[0].id
+                  if name in ("HYSTERIA", "DNSPROXY"):
+                      _, digest = ast.literal_eval(node.value)
+                      if digest not in sbom_text:
+                          raise SystemExit(f"install.py {name} digest missing in sbom.cdx.json: {digest}")
+                  elif name == "DNSPROXY_BINARY_SHA256":
+                      digest = ast.literal_eval(node.value)
+                      if digest not in sbom_text:
+                          raise SystemExit(f"install.py {name} digest missing in sbom.cdx.json: {digest}")
+          print(f"SBOM matches go.mod ({len(mods)} Go modules) and pinned tool digests.")
+          PY
+          go vet ./server/...
+          go test -race -count=1 ./server/...
+          python3 -m py_compile server/selfhost/install.py
+          python3 -m unittest discover -s server/selfhost -p "*test*.py" -v
+          go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./server/...
+      - name: Scan tracked release sources
+        env:
+          NETBRIDGE_PRIVATE_MARKERS: ${{ secrets.NETBRIDGE_PRIVATE_MARKERS }}
+        run: python3 scripts/check_release_tree.py
+
+  build:
+    name: Build Release Artifacts
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b # v5.4.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Vet, Test (with race detector), and Build Artifacts
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          $ver = $env:TAG.Substring(1)
+          $shortSha = $env:GITHUB_SHA.Substring(0, 12)
+          $env:SOURCE_DATE_EPOCH = (& git log -1 --format=%ct).Trim()
+          go vet ./...
+          if ($LASTEXITCODE -ne 0) { throw 'go vet failed.' }
+          go vet -tags netbridge_integration ./...
+          if ($LASTEXITCODE -ne 0) { throw 'Integration package vet failed.' }
+          $env:CGO_ENABLED = '1'
+          go test -race -count=1 .
+          if ($LASTEXITCODE -ne 0) { throw 'Windows client race tests failed.' }
+          Remove-Item Env:CGO_ENABLED -ErrorAction SilentlyContinue
+          go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 .
+          if ($LASTEXITCODE -ne 0) { throw 'Client dependency scan failed.' }
+          ./scripts/build.ps1 -Configuration Release -Version $ver -Commit $shortSha -BuildServer -SkipTests -OutDir dist
+          $cliVer = (& ./dist/NetBridge.exe --version | Out-String).Trim()
+          Write-Host "Version output: $cliVer"
+          if ($cliVer -notmatch [regex]::Escape("NetBridge $ver")) { throw "Unexpected --version output: $cliVer" }
+
+      - name: Build Windows Installer (Inno Setup)
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) {
+            $candidate = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+            if (Test-Path -LiteralPath $candidate) { $iscc = $candidate }
+          }
+          if (-not $iscc) {
+            choco install innosetup --version=6.7.3 --no-progress -y
+            $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          }
+          if (-not (Test-Path -LiteralPath $iscc)) { throw 'Inno Setup 6 (ISCC.exe) is required on the release runner.' }
+          $ver = $env:TAG.Substring(1)
+          $coreVer = ($ver -split '[-+]')[0]
+          $fileVer = if (($coreVer -split '\.').Count -eq 3) { "$coreVer.0" } else { $coreVer }
+          $anyUI = (& go list -m -f '{{.Dir}}' github.com/kirpicheff/anyui).Trim()
+          if ($LASTEXITCODE -ne 0 -or -not $anyUI) { throw 'AnyUI module directory is unavailable.' }
+          & $iscc "/DAppVersion=$ver" "/DAppFileVersion=$fileVer" "/DDistDir=..\dist" "/DAnyUIDir=$anyUI" ".\scripts\installer.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+
+      - name: Verify release artifact set and generate SHA256SUMS.txt
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          $ver = $env:TAG.Substring(1)
+          $releaseFiles = @(
+            "NetBridge-$ver-windows-amd64.zip"
+            "NetBridge-$ver-windows-amd64-setup.exe"
+            "netbridge-smartdns-$ver-linux-amd64.tar.gz"
+            "netbridge-hysteria-dns-$ver-linux-amd64.tar.gz"
+            'sbom.cdx.json'
+          )
+          $lines = foreach ($name in $releaseFiles) {
+            $file = Get-Item -LiteralPath (Join-Path dist $name) -ErrorAction Stop
+            if ($file.Length -le 0) { throw "Missing or empty release artifact $name" }
+            $h = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $name"
+          }
+          [IO.File]::WriteAllText((Join-Path $PWD 'dist\SHA256SUMS.txt'), ($lines -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-bundle
+          path: |
+            dist/NetBridge-*.zip
+            dist/NetBridge-*-setup.exe
+            dist/netbridge-smartdns-*-linux-amd64.tar.gz
+            dist/netbridge-hysteria-dns-*-linux-amd64.tar.gz
+            dist/sbom.cdx.json
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-bundle
+          path: release-assets
+
+      - name: Verify SHA256SUMS.txt before publishing
+        working-directory: release-assets
+        run: sha256sum -c SHA256SUMS.txt
+
+      - name: Generate SLSA Build Provenance Attestation
+        uses: actions/attest-build-provenance@c074443f1aee8d4aeeae555aebba3282517141b2 # v2.2.3
+        with:
+          subject-path: |
+            release-assets/NetBridge-*.zip
+            release-assets/NetBridge-*-setup.exe
+            release-assets/netbridge-smartdns-*-linux-amd64.tar.gz
+            release-assets/netbridge-hysteria-dns-*-linux-amd64.tar.gz
+            release-assets/sbom.cdx.json
+            release-assets/SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          FLAGS=()
+          if [[ "$TAG" == *-* ]]; then
+            FLAGS+=(--prerelease)
+          fi
+          gh release create "$TAG" release-assets/* \
+            --title "NetBridge $TAG" \
+            --generate-notes \
+            "${FLAGS[@]}"

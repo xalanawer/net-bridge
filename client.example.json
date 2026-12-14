@@ -1,0 +1,11 @@
+{
+  "transport": "global",
+  "httpsProxy": "",
+  "httpPort": 8080,
+  "socksPort": 1080,
+  "dnsEnabled": true,
+  "doh": "",
+  "dohIP": "",
+  "udpEnabled": true,
+  "http3Enabled": false
+}

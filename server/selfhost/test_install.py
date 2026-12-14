@@ -1,0 +1,506 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import tarfile
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import install
+
+
+class ExistingInstallationTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        base = Path(directory.name)
+        self.root, self.bin, self.systemd = (base / name for name in ("config", "bin", "systemd"))
+        with_paths = patch.multiple(install, ROOT=self.root, BIN=self.bin, SYSTEMD=self.systemd,
+                                    SYSCTL_CONF=base / "test-sysctl.conf")
+        with_paths.start()
+        self.addCleanup(with_paths.stop)
+        self.systemd.mkdir()
+        self.address, self.port = "8.8.4.4", 9443
+        self.accounts = {"owner": "o" * 27, "friend": "f" * 27}
+        self.request = {
+            "ip": self.address, "port": self.port,
+            "units": {name: "new unit" for name in (install.SERVICE, install.DNS_SERVICE)},
+        }
+
+    def create_installed(self):
+        self.root.mkdir()
+        self.bin.mkdir()
+        if os.name == "posix":
+            self.root.chmod(0o700)
+        certificate = b"fixture-certificate"
+        self.request["certificateSha256"] = hashlib.sha256(certificate).hexdigest()
+        original = install.make_config(self.address, self.port, (), self.accounts)
+        original["udpIdleTimeout"] = "120s"
+        (self.root / "public-ip").write_text(self.address)
+        (self.root / "config.json").write_text(json.dumps(original))
+        (self.root / "server.crt").write_bytes(certificate)
+        (self.root / "server.key").write_bytes(b"fixture-key")
+        if os.name == "posix":
+            for name in ("public-ip", "config.json", "server.crt", "server.key"):
+                (self.root / name).chmod(0o600)
+        for path in (self.bin / "hysteria", self.bin / "dnsproxy",
+                     self.systemd / install.SERVICE, self.systemd / install.DNS_SERVICE):
+            path.write_bytes(b"original")
+
+    def snapshot(self):
+        return {p: p.read_bytes() for folder in (self.root, self.bin, self.systemd) for p in folder.iterdir()}
+
+    def test_discovery_and_attach_leave_an_existing_installation_alone(self):
+        self.create_installed()
+        original = self.snapshot()
+        discovered = install.discover({**self.request, "port": 443})
+        self.assertEqual(discovered["kind"], "managed")
+        self.assertEqual(discovered["port"], self.port)
+        self.assertEqual(discovered["certificateSha256"], self.request["certificateSha256"])
+        self.assertNotIn("owner", discovered)
+        with patch.object(install, "wait_ready") as ready:
+            response = install.attach(self.request)
+        ready.assert_called_once_with(self.port)
+        self.assertEqual(response["friend"]["password"], "friend:" + self.accounts["friend"])
+        self.assertEqual(original, self.snapshot())
+
+    def test_reinstall_updates_files_but_keeps_existing_invites(self):
+        self.create_installed()
+        original = self.snapshot()
+        request = {**self.request, "confirm": "ПЕРЕУСТАНОВИТЬ"}
+        with (patch.object(install, "downloaded", return_value=b"new binary"),
+              patch.object(install, "dnsproxy_binary", return_value=b"new dnsproxy"),
+              patch.object(install, "check_policy"),
+              patch.object(install, "check_systemd_version", return_value=255),
+              patch.object(install, "configure_udp_buffers", return_value={}),
+              patch.object(install, "apply_selinux_context"),
+              patch.object(install, "local_ipv4_addresses", return_value=set()),
+              patch.object(install, "command", return_value=SimpleNamespace(returncode=0, stdout="")),
+              patch.object(install, "wait_ready")):
+            response = install.reinstall(request)
+        self.assertEqual((self.bin / "hysteria").read_bytes(), b"new binary")
+        self.assertEqual((self.systemd / install.SERVICE).read_text(), "new unit")
+        self.assertEqual((self.root / "server.key").read_bytes(), original[self.root / "server.key"])
+        self.assertEqual(response["owner"]["password"], "owner:" + self.accounts["owner"])
+        self.assertEqual(response["friend"]["password"], "friend:" + self.accounts["friend"])
+        self.assertEqual(response["friend"]["port"], self.port)
+
+    def test_reinstall_failure_restores_previous_files_and_running_services(self):
+        self.create_installed()
+        original = self.snapshot()
+        request = {**self.request, "confirm": "ПЕРЕУСТАНОВИТЬ"}
+        commands = []
+
+        def systemctl(*args, **_):
+            commands.append(args)
+            if args == ("systemctl", "start", install.SERVICE):
+                raise RuntimeError("new service failed to start")
+            return SimpleNamespace(returncode=0, stdout="")
+
+        with (patch.object(install, "downloaded", return_value=b"new binary"),
+              patch.object(install, "dnsproxy_binary", return_value=b"new dnsproxy"),
+              patch.object(install, "check_policy"),
+              patch.object(install, "check_systemd_version", return_value=255),
+              patch.object(install, "configure_udp_buffers", return_value={"rmem_max": 65536}),
+              patch.object(install, "rollback_udp_buffers") as undo_buffers,
+              patch.object(install, "apply_selinux_context"),
+              patch.object(install, "local_ipv4_addresses", return_value=set()),
+              patch.object(install, "command", side_effect=systemctl)):
+            with self.assertRaisesRegex(RuntimeError, "new service failed"):
+                install.reinstall(request)
+        undo_buffers.assert_called_once_with({"rmem_max": 65536})
+        self.assertEqual(original, self.snapshot())
+        self.assertEqual(commands[-1], ("systemctl", "start", install.DNS_SERVICE, install.SERVICE))
+
+    def test_reinstall_requires_confirmation_and_matching_certificate(self):
+        self.create_installed()
+        original = self.snapshot()
+        with (patch.object(install, "certificate_not_after", return_value=""),
+              patch.object(install, "command") as command):
+            with self.assertRaisesRegex(RuntimeError, "confirmation"):
+                install.reinstall(self.request)
+            with self.assertRaisesRegex(RuntimeError, "installation changed"):
+                install.reinstall({**self.request, "confirm": "ПЕРЕУСТАНОВИТЬ", "certificateSha256": "0" * 64})
+        command.assert_not_called()
+        self.assertEqual(original, self.snapshot())
+
+    def test_reinstall_accepts_english_confirmation(self):
+        self.create_installed()
+        request = {**self.request, "confirm": "REINSTALL"}
+        with (patch.object(install, "downloaded", return_value=b"new binary"),
+              patch.object(install, "dnsproxy_binary", return_value=b"new dnsproxy"),
+              patch.object(install, "check_policy"),
+              patch.object(install, "check_systemd_version", return_value=255),
+              patch.object(install, "configure_udp_buffers", return_value={}),
+              patch.object(install, "apply_selinux_context"),
+              patch.object(install, "local_ipv4_addresses", return_value=set()),
+              patch.object(install, "command", return_value=SimpleNamespace(returncode=0, stdout="")),
+              patch.object(install, "wait_ready")):
+            response = install.reinstall(request)
+        self.assertEqual(response["owner"]["password"], "owner:" + self.accounts["owner"])
+
+    def test_systemd_version_gate(self):
+        with patch.object(install, "command", return_value=SimpleNamespace(stdout="systemd 249 (249.11-0ubuntu3.12)\n")):
+            self.assertEqual(install.check_systemd_version(), 249)
+        with patch.object(install, "command", return_value=SimpleNamespace(stdout="systemd 245 (245.4-4ubuntu3)\n")):
+            with self.assertRaisesRegex(RuntimeError, "too old"):
+                install.check_systemd_version()
+
+    def test_removal_cleans_owned_firewalld_port(self):
+        self.create_installed()
+        (self.root / "firewalld-port").write_text(str(self.port))
+        if os.name == "posix":
+            (self.root / "firewalld-port").chmod(0o600)
+        with (patch.object(install, "owns_firewall_rule", return_value=False),
+              patch.object(install, "firewalld_running", return_value=True),
+              patch.object(install, "remove_managed_sysctl"),
+              patch.object(install, "command", return_value=SimpleNamespace(returncode=0)) as cmd):
+            self.assertEqual(install.remove_selfhost(self.request), {"removed": True})
+        called = [c.args for c in cmd.call_args_list]
+        self.assertIn(("firewall-cmd", "--permanent", f"--remove-port={self.port}/udp"), called)
+        self.assertIn(("firewall-cmd", f"--remove-port={self.port}/udp"), called)
+
+    def test_firewalld_rollback_preserves_borrowed_scope(self):
+        port = f"{self.port}/udp"
+        added = []
+
+        def firewall(*args, check=True):
+            if args == ("firewall-cmd", f"--add-port={port}"):
+                raise RuntimeError("runtime update failed")
+            return SimpleNamespace(returncode=1 if args[-1] == f"--query-port={port}" else 0)
+
+        with patch.object(install, "command", side_effect=firewall) as cmd:
+            with self.assertRaisesRegex(RuntimeError, "runtime update failed"):
+                install.open_firewalld_port(self.port, added)
+            self.assertEqual(added, ["permanent"])
+            cmd.side_effect = None
+            cmd.return_value = SimpleNamespace(returncode=0)
+            install.remove_firewalld_port(self.port, added, check=False)
+        called = [c.args for c in cmd.call_args_list]
+        self.assertIn(("firewall-cmd", "--permanent", f"--remove-port={port}"), called)
+        self.assertNotIn(("firewall-cmd", f"--remove-port={port}"), called)
+
+    def test_firewalld_records_only_new_rules(self):
+        port = f"{self.port}/udp"
+        added = []
+        with patch.object(install, "command", side_effect=[
+                SimpleNamespace(returncode=0), SimpleNamespace(returncode=1), SimpleNamespace(returncode=0),
+        ]) as cmd:
+            install.open_firewalld_port(self.port, added)
+        self.assertEqual(added, ["runtime"])
+        self.assertNotIn(("firewall-cmd", "--permanent", f"--add-port={port}"),
+                         [c.args for c in cmd.call_args_list])
+
+    def test_systemd_unit_templates_hardened_and_compatible(self):
+        here = Path(__file__).parent
+        relay_unit = (here / "netbridge-selfhost.service").read_text(encoding="utf-8")
+        dns_unit = (here / "netbridge-selfhost-dns.service").read_text(encoding="utf-8")
+        self.assertNotIn("%d/", relay_unit)
+        self.assertIn("/run/credentials/netbridge-selfhost.service/config.json", relay_unit)
+        self.assertIn("HYSTERIA_DISABLE_UPDATE_CHECK=1", relay_unit)
+        self.assertIn("HYSTERIA_LOG_LEVEL=error", relay_unit)
+        self.assertIn("SystemCallFilter=", relay_unit)
+        self.assertIn("CapabilityBoundingSet=", dns_unit)
+        self.assertIn("UMask=0077", dns_unit)
+        self.assertIn("StandardOutput=null", dns_unit)
+        self.assertIn("StandardError=null", dns_unit)
+        self.assertIn("LimitNOFILE=4096", dns_unit)
+        self.assertIn("https://9.9.9.10/dns-query", dns_unit)
+
+    def test_prepare_unit_strips_cap_net_bind_service_for_high_ports(self):
+        here = Path(__file__).parent
+        relay_unit = (here / "netbridge-selfhost.service").read_text(encoding="utf-8")
+        high = install.prepare_unit(install.SERVICE, relay_unit, 9443)
+        self.assertNotIn("AmbientCapabilities=CAP_NET_BIND_SERVICE", high)
+        self.assertIn("CapabilityBoundingSet=\n", high)
+        low = install.prepare_unit(install.SERVICE, relay_unit, 443)
+        self.assertIn("AmbientCapabilities=CAP_NET_BIND_SERVICE", low)
+
+    def test_make_config_includes_masquerade_and_smtp_block(self):
+        cfg = install.make_config(self.address, self.port, (), self.accounts)
+        self.assertEqual(cfg["masquerade"]["type"], "string")
+        self.assertEqual(cfg["masquerade"]["string"]["statusCode"], 404)
+        matches = [rule["match"] for rule in cfg["acl"]["rules"]]
+        self.assertTrue(any("dst.port == 25" in m and "587" in m for m in matches))
+        self.assertFalse(
+            any('cidr("::ffff:0:0/96")' in m for m in matches),
+            "::ffff:0:0/96 matches all IPv4 addresses in Go net.IPNet / Hysteria 2 ACL",
+        )
+
+    def test_port_and_ip_validation_rejects_bool_and_reserved(self):
+        self.assertFalse(install.is_valid_port(True))
+        self.assertFalse(install.is_valid_port(False))
+        self.assertTrue(install.is_valid_port(443))
+        for bad in ("0.0.0.1", "10.0.0.1", "100.64.0.1", "192.0.2.1", "198.18.0.1"):
+            with self.assertRaises(RuntimeError):
+                install.parse_public_ipv4(bad)
+
+    def test_removal_uses_firewall_offline_cmd_when_firewalld_stopped(self):
+        self.create_installed()
+        (self.root / "firewalld-port").write_text(json.dumps({"port": self.port, "scopes": ["permanent", "runtime"], "zone": "public"}))
+        if os.name == "posix":
+            (self.root / "firewalld-port").chmod(0o600)
+        with (patch.object(install, "owns_firewall_rule", return_value=False),
+              patch.object(install, "firewalld_running", return_value=False),
+              patch.object(install, "find_tool", side_effect=lambda name: "/usr/bin/firewall-offline-cmd" if name == "firewall-offline-cmd" else None),
+              patch.object(install, "remove_managed_sysctl"),
+              patch.object(install, "command", return_value=SimpleNamespace(returncode=0)) as cmd):
+            self.assertEqual(install.remove_selfhost(self.request), {"removed": True})
+        called = [c.args for c in cmd.call_args_list]
+        self.assertIn(("firewall-offline-cmd", "--zone=public", f"--remove-port={self.port}/udp"), called)
+
+    def test_rotate_cert_replaces_cert_and_key(self):
+        self.create_installed()
+
+        def fake_gen(ip, cert_path, key_path):
+            cert_path.write_bytes(b"rotated-cert")
+            key_path.write_bytes(b"rotated-key")
+
+        with (patch.object(install, "generate_certificate", side_effect=fake_gen),
+              patch.object(install, "check_policy"),
+              patch.object(install, "command", return_value=SimpleNamespace(returncode=0)),
+              patch.object(install, "wait_ready"),
+              patch.object(install, "certificate_not_after", return_value="2031-12-10")):
+            res = install.rotate_cert(self.request)
+        self.assertEqual((self.root / "server.crt").read_bytes(), b"rotated-cert")
+        self.assertEqual((self.root / "server.key").read_bytes(), b"rotated-key")
+        self.assertEqual(res["owner"]["certificate"], "rotated-cert")
+        self.assertEqual(res["certificateNotAfter"], "2031-12-10")
+
+    def test_partial_removal_requires_endpoint_proof(self):
+        self.create_installed()
+        (self.root / "server.crt").unlink()
+        before = self.snapshot()
+        with (patch.object(install, "command") as command, patch.object(install, "owns_firewall_rule", return_value=False)):
+            with self.assertRaisesRegex(RuntimeError, "incomplete"):
+                install.remove_selfhost(self.request)
+        command.assert_not_called()
+        self.assertEqual(before, self.snapshot())
+
+    def test_removal_retries_failed_stop(self):
+        self.create_installed()
+
+        def fake_stop(*args, check=True):
+            if args == ("systemctl", "disable", "--now", install.DNS_SERVICE):
+                if check:
+                    raise RuntimeError("stop failed")
+                return SimpleNamespace(returncode=1)
+            return SimpleNamespace(returncode=0)
+
+        with (patch.object(install, "command", side_effect=fake_stop) as command,
+              patch.object(install, "owns_firewall_rule", return_value=False)):
+            with self.assertRaisesRegex(RuntimeError, "stop failed"):
+                install.remove_selfhost(self.request)
+            self.assertTrue((self.root / "removal.json").exists())
+            self.assertTrue((self.root / "config.json").exists())
+            command.side_effect = None
+            self.assertEqual(install.remove_selfhost(self.request), {"removed": True})
+
+    def test_preserve_operator_edits_to_sysctl(self):
+        install.SYSCTL_CONF.write_text(f"{install.SYSCTL_MARKER}\nnet.core.rmem_max = 9000000\n")
+        install.remove_managed_sysctl()
+        self.assertTrue(install.SYSCTL_CONF.exists())
+        install.SYSCTL_CONF.write_text(f"{install.SYSCTL_MARKER}\nnet.core.rmem_max = {install.UDP_BUFFER_BYTES}\n")
+        install.remove_managed_sysctl()
+        self.assertFalse(install.SYSCTL_CONF.exists())
+
+    def test_ufw_avoids_partial_matches(self):
+        rules = ["ufw allow 9443/udp", "ufw allow proto udp from any to any port 4433",
+                 "ufw allow 8443/tcp comment '443/udp'"]
+        with patch.object(install, "ufw_added_lines", return_value=rules):
+            self.assertFalse(install.ufw_has_port_rule(443))
+            self.assertTrue(install.ufw_has_port_rule(9443))
+            self.assertTrue(install.ufw_has_port_rule(4433))
+
+    def test_ufw_refuses_unrecognized_spec(self):
+        with patch.object(install, "command") as command:
+            with self.assertRaises(RuntimeError):
+                install.delete_owned_ufw_rule(443, ["allow", "8443/udp"])
+            command.assert_not_called()
+
+    def test_reject_symlinked_credentials(self):
+        self.create_installed()
+        original = Path.is_symlink
+        key = self.root / "server.key"
+        with patch.object(Path, "is_symlink", lambda path: path == key or original(path)):
+            with self.assertRaisesRegex(RuntimeError, "symlink"):
+                install.managed_endpoint(self.request)
+
+    def test_reserved_dns_port_rejected_before_changes(self):
+        with self.assertRaisesRegex(RuntimeError, "reserved"):
+            install.install({**self.request, "port": install.DNS_PORT})
+        self.assertFalse(self.root.exists())
+
+    def test_download_digest_and_size(self):
+        data = b"staged binary"
+        spec = ("https://example.invalid/stage", hashlib.sha256(data).hexdigest())
+        with patch.object(install.urllib.request, "build_opener") as build:
+            opener = build.return_value
+            opener.open.side_effect = [io.BytesIO(data), io.BytesIO(data[:-1]), io.BytesIO(data)]
+            self.assertEqual(install.downloaded(spec, "fixture"), data)
+            with self.assertRaisesRegex(RuntimeError, "SHA-256"):
+                install.downloaded(spec, "fixture")
+            with patch.object(install, "MAX_DOWNLOAD", len(data) - 1):
+                with self.assertRaisesRegex(RuntimeError, "SHA-256"):
+                    install.downloaded(spec, "fixture")
+
+    def test_dnsproxy_archive_pins_extracted_binary(self):
+        data = b"fixture"
+        stream = io.BytesIO()
+        with tarfile.open(fileobj=stream, mode="w:gz") as archive:
+            member = tarfile.TarInfo("linux-amd64/dnsproxy")
+            member.size = len(data)
+            archive.addfile(member, io.BytesIO(data))
+        with self.assertRaisesRegex(RuntimeError, "SHA-256"):
+            install.dnsproxy_binary(stream.getvalue())
+        with patch.object(install, "DNSPROXY_BINARY_SHA256", hashlib.sha256(data).hexdigest()):
+            self.assertEqual(install.dnsproxy_binary(stream.getvalue()), data)
+
+    def test_acl_error_does_not_expose_config(self):
+        result = SimpleNamespace(returncode=1, stderr="sensitive config")
+        with patch.object(install.subprocess, "run", return_value=result):
+            with self.assertRaisesRegex(RuntimeError, "configuration check failed") as raised:
+                install.command(str(self.bin / "hysteria"), "acl", "test")
+            self.assertNotIn(result.stderr, str(raised.exception))
+
+    def test_install_failure_retry_and_clean_reinstall(self):
+        def fake_cert(ip, cert, key):
+            cert.write_bytes(b"fixture")
+            key.write_bytes(b"fixture-key")
+
+        def fake_command(*args, **kwargs):
+            if args[0] != "systemctl":
+                raise AssertionError(f"Unexpected command: {args[0]}")
+            return SimpleNamespace(returncode=0)
+
+        request = {**self.request, "units": {
+            unit: (Path(__file__).parent / unit).read_text(encoding="utf-8")
+            for unit in (install.SERVICE, install.DNS_SERVICE)
+        }}
+        with (patch.object(install, "require_root"),
+              patch.object(install.platform, "machine", return_value="x86_64"),
+              patch.object(install, "find_tool", side_effect=lambda name: name if name in {"systemctl", "ip", "ss", "openssl"} else None),
+              patch.object(install, "check_systemd_version", return_value=255),
+              patch.object(install, "confirm_port"),
+              patch.object(install, "downloaded", return_value=b"fixture"),
+              patch.object(install, "dnsproxy_binary", return_value=b"fixture"),
+              patch.object(install, "generate_certificate", side_effect=fake_cert),
+              patch.object(install, "certificate_not_after", return_value=""),
+              patch.object(install, "check_policy"),
+              patch.object(install, "configure_udp_buffers", return_value={}),
+              patch.object(install, "apply_selinux_context"),
+              patch.object(install, "local_ipv4_addresses", return_value=set()),
+              patch.object(install, "wait_ready", side_effect=[RuntimeError("slow DNS"), None, None]),
+              patch.object(install, "command", side_effect=fake_command)):
+            with self.assertRaisesRegex(RuntimeError, "slow DNS"):
+                install.install(request)
+            self.assertFalse(install.any_managed_artifact())
+            for _ in range(2):
+                profiles = install.install(request)
+                self.assertTrue(profiles["manualFirewall"])
+                self.assertTrue(profiles["owner"]["password"].startswith("owner:"))
+                endpoint = install.discover(request)
+                self.assertEqual(endpoint["kind"], "managed")
+                with self.assertRaisesRegex(RuntimeError, "already exists"):
+                    install.install(request)
+                self.assertEqual(install.remove_selfhost(endpoint), {"removed": True})
+                self.assertFalse(install.any_managed_artifact())
+
+    def test_ufw_has_port_rule_ignores_deny_reject_scoped_and_malformed(self):
+        rules = [
+            "ufw deny 443/udp",
+            "ufw reject 443/udp",
+            "ufw allow from 198.51.100.1 to any port 443 proto udp",
+            "ufw allow out 443/udp",
+            "ufw allow in on eth0 to any port 443 proto udp",
+            "ufw allow 443/udp 'unclosed-quote",
+        ]
+        with patch.object(install, "ufw_added_lines", return_value=rules):
+            self.assertFalse(install.ufw_has_port_rule(443))
+        with patch.object(install, "ufw_added_lines", return_value=["ufw allow proto udp from any to 0.0.0.0/0 port 443"]):
+            self.assertTrue(install.ufw_has_port_rule(443))
+
+    def test_install_ufw_rollback_failure_still_cleans_files_and_sysctl(self):
+        def fake_cert(ip, cert, key):
+            cert.write_bytes(b"fixture")
+            key.write_bytes(b"fixture-key")
+
+        def fake_command(*args, check=True):
+            if args == ("ufw", "status"):
+                return SimpleNamespace(returncode=0, stdout="Status: active\n")
+            if args[:2] == ("ufw", "show"):
+                return SimpleNamespace(returncode=0, stdout="")
+            if args[:2] == ("ufw", "allow"):
+                return SimpleNamespace(returncode=0, stdout="Rule added\n")
+            if args[:3] == ("ufw", "--force", "delete"):
+                raise RuntimeError("ufw rollback failure")
+            if args == ("systemctl", "enable", "--now", install.SERVICE):
+                raise RuntimeError("start failed")
+            return SimpleNamespace(returncode=0, stdout="")
+
+        request = {**self.request, "units": {
+            unit: (Path(__file__).parent / unit).read_text(encoding="utf-8")
+            for unit in (install.SERVICE, install.DNS_SERVICE)
+        }}
+        with (patch.object(install, "require_root"),
+              patch.object(install.platform, "machine", return_value="x86_64"),
+              patch.object(install, "find_tool", side_effect=lambda name: name if name in {"systemctl", "ip", "ss", "openssl", "ufw"} else None),
+              patch.object(install, "check_systemd_version", return_value=255),
+              patch.object(install, "confirm_port"),
+              patch.object(install, "downloaded", return_value=b"fixture"),
+              patch.object(install, "dnsproxy_binary", return_value=b"fixture"),
+              patch.object(install, "generate_certificate", side_effect=fake_cert),
+              patch.object(install, "check_policy"),
+              patch.object(install, "configure_udp_buffers", return_value={"rmem_max": 212992}),
+              patch.object(install, "rollback_udp_buffers") as undo_sysctl,
+              patch.object(install, "apply_selinux_context"),
+              patch.object(install, "local_ipv4_addresses", return_value=set()),
+              patch.object(install, "command", side_effect=fake_command)):
+            with self.assertRaisesRegex(RuntimeError, "start failed"):
+                install.install(request)
+        undo_sysctl.assert_called_once_with({"rmem_max": 212992})
+        self.assertFalse(install.any_managed_artifact())
+
+    def test_check_managed_paths_rejects_world_readable_private_files(self):
+        self.create_installed()
+        fake_euid = 0
+
+        def fake_stat(path_obj, *args, **kwargs):
+            if path_obj == self.root:
+                mode = 0o040700
+            elif path_obj == self.bin:
+                mode = 0o040755
+            elif path_obj == self.root / "server.key":
+                mode = 0o100644
+            else:
+                mode = 0o100600
+            return SimpleNamespace(st_uid=fake_euid, st_mode=mode)
+
+        with (patch.object(install.os, "name", "posix"),
+              patch.object(install.os, "geteuid", return_value=fake_euid, create=True),
+              patch.object(Path, "stat", fake_stat)):
+            with self.assertRaisesRegex(RuntimeError, "Unsafe owner or permissions"):
+                install.check_managed_paths()
+
+    def test_prepare_unit_normalizes_crlf_and_config_uses_5s_timeout(self):
+        unit = "[Unit]\r\nDescription=Test\r\n[Service]\r\nAmbientCapabilities=CAP_NET_BIND_SERVICE\r\n"
+        self.assertNotIn("\r", install.prepare_unit(install.SERVICE, unit, 443))
+        self.assertNotIn("\r", install.prepare_unit(install.DNS_SERVICE, unit, 443))
+        cfg = install.make_config(self.address, self.port, (), self.accounts)
+        self.assertEqual(cfg["resolver"]["udp"]["timeout"], "5s")
+
+    def test_certificate_not_after_parses_openssl_enddate(self):
+        self.create_installed()
+        cert = self.root / "server.crt"
+        with (patch.object(install, "find_tool", return_value="/usr/bin/openssl"),
+              patch.object(install, "command", return_value=SimpleNamespace(returncode=0, stdout="notAfter=Dec 12 18:48:37 2031 GMT\n"))):
+            self.assertEqual(install.certificate_not_after(cert), "2031-12-12")
+
+
+if __name__ == "__main__":
+    unittest.main()

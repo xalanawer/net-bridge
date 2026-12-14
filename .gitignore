@@ -1,0 +1,56 @@
+# Build artifacts and staging directories
+/dist/
+/tools/
+*.exe
+*.exe~
+*.dll
+*.syso
+*.zip
+*.tar.gz
+*.test
+*.out
+*.coverage
+netbridge-smartdns
+netbridge-smartdns-*
+netbridge-hysteria-dns
+netbridge-hysteria-dns-*
+
+# Local profiles, credentials, keys, and exported files
+**/client.local.json
+**/client.local.json.backup-*
+/.netbridge-*.tmp
+*.dpapi
+*.netbridge
+*.pem
+*.key
+*.crt
+*.pfx
+*.p12
+.env
+.env.local
+AUDIT_REPORT.md
+
+# Private server runtime configurations and secrets
+/server/smartdns/routes.json
+/server/smartdns/doh-token
+/server/smartdns/proxy-auth*
+/server/smartdns/client-cidrs
+/server/hysteria*.json
+!/server/hysteria.config.example.json
+!/server/hysteria-discord.config.example.json
+
+# Temporary, backup, log, and cache files
+*.bak
+*.log
+*.tmp
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db
+
+# Local-only audit evidence and signing output
+/FINAL_VERIFICATION_REPORT.md
+*.zip.sig
+/netbridge-soak-*.csv
+/.netbridge-update-*/
+/.netbridge-backup-*/

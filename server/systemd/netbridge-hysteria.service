@@ -1,0 +1,46 @@
+[Unit]
+Description=NetBridge Hysteria 2 UDP relay
+Wants=network-online.target
+Requires=netbridge-hysteria-dns.service
+After=network-online.target netbridge-hysteria-dns.service
+
+[Service]
+Type=simple
+ExecStart=/opt/netbridge-hysteria/hysteria server -c /run/credentials/netbridge-hysteria.service/config.json
+LoadCredential=config.json:/etc/netbridge-hysteria/config.json
+LoadCredential=server.crt:/etc/netbridge-hysteria/server.crt
+LoadCredential=server.key:/etc/netbridge-hysteria/server.key
+Environment=HYSTERIA_LOG_LEVEL=error
+Environment=HYSTERIA_DISABLE_UPDATE_CHECK=1
+DynamicUser=yes
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077
+Restart=on-failure
+RestartSec=3s
+MemoryMax=128M
+TasksMax=64
+LimitNOFILE=8192
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,50 @@
+{
+	admin off
+	auto_https disable_redirects
+	log default {
+		exclude http.log.access http.log.error http.handlers.reverse_proxy http.handlers.forward_proxy
+		level WARN
+	}
+	servers {
+		protocols h1 h2
+	}
+}
+
+http://dns.example.com {
+	# Replace 203.0.113.10 with your server's public IPv4 address.
+	bind 203.0.113.10
+	respond 404
+}
+
+https://dns.example.com:18444, https://:18444 {
+	bind 127.0.0.1
+	tls {
+		issuer acme {
+			disable_tlsalpn_challenge
+		}
+	}
+	route {
+		@connect method CONNECT
+		forward_proxy @connect {
+			import {$CREDENTIALS_DIRECTORY}/proxy-auth
+			ports 80 443 2053 2083 2087 2096 8443
+			hide_ip
+			hide_via
+			probe_resistance
+			acl {
+				# Replace 203.0.113.10/32 below with your server's own public IPv4 CIDR.
+				# Do NOT add ::ffff:0:0/96: Go's net.IPNet treats it as 0.0.0.0/0 and blocks all IPv4;
+				# private IPv4-mapped IPv6 targets (e.g. ::ffff:127.0.0.1) are already blocked by the IPv4 rules.
+				deny localhost *.localhost 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.0.2.0/24 192.88.99.0/24 192.168.0.0/16 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 224.0.0.0/4 240.0.0.0/4
+				deny ::/128 ::1/128 64:ff9b::/96 2001::/23 2001:db8::/32 2002::/16 3fff::/20 fc00::/7 fe80::/10 ff00::/8 203.0.113.10/32
+				allow all
+			}
+		}
+		@doh {
+			host dns.example.com
+			path /dns-query /dns-query/plain
+		}
+		reverse_proxy @doh 127.0.0.1:18053
+		respond 404
+	}
+}

@@ -1,0 +1,32 @@
+{
+	admin off
+	auto_https disable_redirects
+	log default {
+		exclude http.log.access http.log.error http.handlers.reverse_proxy http.handlers.forward_proxy
+		level WARN
+	}
+	servers {
+		protocols h1 h2
+	}
+}
+
+http://dns.example.com {
+	bind 203.0.113.10
+	respond 404
+}
+
+https://dns.example.com:18444 {
+	bind 127.0.0.1
+	tls {
+		issuer acme {
+			disable_tlsalpn_challenge
+		}
+	}
+	@doh path /dns-query /dns-query/plain
+	handle @doh {
+		reverse_proxy 127.0.0.1:18053
+	}
+	handle {
+		respond 404
+	}
+}

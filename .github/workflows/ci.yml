@@ -1,0 +1,201 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go-linux-and-security:
+    name: Go Server Tests, Lint & Vulncheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b # v5.4.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Check gofmt
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Verify Go modules and SBOM parity
+        run: |
+          go mod verify
+          python3 - <<'PY'
+          import ast, json, re
+          from pathlib import Path
+          gomod = Path("go.mod").read_text(encoding="utf-8")
+          mods = set(re.findall(r"^\t([^\s]+)\s+(v[^\s]+)", gomod, re.M))
+          sbom_text = Path("sbom.cdx.json").read_text(encoding="utf-8")
+          sbom = json.loads(sbom_text)
+          sbom_mods = {(c["name"], c["version"]) for c in sbom["components"] if c.get("purl", "").startswith("pkg:golang/")}
+          if mods != sbom_mods:
+              raise SystemExit(f"SBOM/go.mod mismatch:\n  missing in SBOM: {mods - sbom_mods}\n  extra in SBOM: {sbom_mods - mods}")
+          tools_text = Path("tools.go").read_text(encoding="utf-8")
+          for digest in re.findall(r"\b[0-9a-f]{64}\b", tools_text):
+              if digest not in sbom_text:
+                  raise SystemExit(f"tools.go digest missing in sbom.cdx.json: {digest}")
+          inst = ast.parse(Path("server/selfhost/install.py").read_text(encoding="utf-8"))
+          for node in inst.body:
+              if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                  name = node.targets[0].id
+                  if name in ("HYSTERIA", "DNSPROXY"):
+                      _, digest = ast.literal_eval(node.value)
+                      if digest not in sbom_text:
+                          raise SystemExit(f"install.py {name} digest missing in sbom.cdx.json: {digest}")
+                  elif name == "DNSPROXY_BINARY_SHA256":
+                      digest = ast.literal_eval(node.value)
+                      if digest not in sbom_text:
+                          raise SystemExit(f"install.py {name} digest missing in sbom.cdx.json: {digest}")
+          print(f"SBOM matches go.mod ({len(mods)} Go modules) and pinned tool digests.")
+          PY
+
+      - name: Vet and test Linux server packages (with race detector)
+        run: |
+          go vet ./server/...
+          go test -race -v -count=1 ./server/...
+
+      - name: Cross-compile server binaries
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go build -trimpath -ldflags="-s -w" -o /tmp/netbridge-smartdns ./server/smartdns
+          go build -trimpath -ldflags="-s -w" -o /tmp/netbridge-hysteria-dns ./server/hysteria-dns
+
+      - name: Run govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./server/...
+
+  python-selfhost:
+    name: Self-Hosted Installer Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@8d9ed9ac5c53483de85588cdf95a591a75ab59f9 # v5.5.0
+        with:
+          python-version: "3.12"
+
+      - name: Syntax check and unit tests
+        run: |
+          python3 -m py_compile server/selfhost/install.py
+          python3 -m unittest discover -s server/selfhost -p "*test*.py" -v
+
+  secret-and-leak-check:
+    name: Secret & Private Leak Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Scan repository for private keys, tokens, and forbidden artifacts
+        env:
+          NETBRIDGE_PRIVATE_MARKERS: ${{ secrets.NETBRIDGE_PRIVATE_MARKERS }}
+        run: python3 scripts/check_release_tree.py
+
+  windows-client:
+    name: Windows Client Build, Installer & Tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b # v5.4.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Vet client and integration build tags
+        shell: pwsh
+        run: |
+          go vet ./...
+          go vet -tags netbridge_integration ./...
+
+      - name: Run Windows unit tests (with race detector)
+        shell: pwsh
+        run: |
+          $env:CGO_ENABLED = '1'
+          go test -race -v -count=1 .
+
+      - name: Run govulncheck (Windows client)
+        shell: pwsh
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 .
+
+      - name: Build Portable Release & Server Tarballs
+        shell: pwsh
+        run: |
+          $env:SOURCE_DATE_EPOCH = (& git log -1 --format=%ct).Trim()
+          $shortSha = "${{ github.sha }}".Substring(0, 12)
+          ./scripts/build.ps1 -Configuration Release -Version "0.0.0-ci" -Commit $shortSha -BuildServer -SkipTests -OutDir dist
+
+      - name: Verify Inno Setup Installer Compilation
+        shell: pwsh
+        run: |
+          $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) {
+            $candidate = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+            if (Test-Path -LiteralPath $candidate) { $iscc = $candidate }
+          }
+          if (-not $iscc) {
+            choco install innosetup --version=6.7.3 --no-progress -y
+            $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          }
+          if (-not (Test-Path -LiteralPath $iscc)) { throw 'ISCC.exe unavailable.' }
+          $anyUI = (& go list -m -f '{{.Dir}}' github.com/kirpicheff/anyui).Trim()
+          if ($LASTEXITCODE -ne 0 -or -not $anyUI) { throw 'AnyUI module directory is unavailable.' }
+          & $iscc "/DAppVersion=0.0.0-ci" "/DAppFileVersion=0.0.0.0" "/DDistDir=..\dist" "/DAnyUIDir=$anyUI" ".\scripts\installer.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+
+      - name: Verify CLI --version and SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $ver = (& ./dist/NetBridge.exe --version | Out-String).Trim()
+          Write-Host "Version output: $ver"
+          if ($ver -notmatch 'NetBridge 0\.0\.0-ci') { throw "Unexpected --version output: $ver" }
+          $releaseFiles = @(
+            'NetBridge-0.0.0-ci-windows-amd64.zip'
+            'NetBridge-0.0.0-ci-windows-amd64-setup.exe'
+            'netbridge-smartdns-0.0.0-ci-linux-amd64.tar.gz'
+            'netbridge-hysteria-dns-0.0.0-ci-linux-amd64.tar.gz'
+            'sbom.cdx.json'
+          )
+          $lines = foreach ($name in $releaseFiles) {
+            $file = Get-Item -LiteralPath (Join-Path dist $name) -ErrorAction Stop
+            if ($file.Length -le 0) { throw "Missing or empty build artifact $name" }
+            $h = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $name"
+          }
+          [IO.File]::WriteAllText((Join-Path $PWD 'dist\SHA256SUMS.txt'), ($lines -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+          $checksums = Get-Content dist/SHA256SUMS.txt
+          if ($checksums.Count -ne 5) { throw "Expected 5 release artifact checksums, got $($checksums.Count)." }
+          foreach ($line in $checksums) {
+            if ($line -notmatch '^([0-9a-f]{64})  (.+)$') { throw 'Malformed checksum entry.' }
+            $actual = (Get-FileHash -LiteralPath (Join-Path dist $Matches[2]) -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $Matches[1]) { throw "Checksum mismatch for $($Matches[2])" }
+          }
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: NetBridge-windows-amd64
+          path: |
+            dist/NetBridge-0.0.0-ci-windows-amd64.zip
+            dist/NetBridge-0.0.0-ci-windows-amd64-setup.exe
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
