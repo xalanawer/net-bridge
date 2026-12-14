@@ -159,7 +159,7 @@ try {
     if ($LASTEXITCODE -ne 0 -or -not $anyUI) { throw 'AnyUI module directory is unavailable.' }
 
     $zipSuffix = if ($Configuration -eq 'Debug') { '-debug' } else { '' }
-    $zip = Join-Path $OutDir "NetBridge-$Version-windows-amd64$zipSuffix.zip"
+    $zip = Join-Path $OutDir "NetBridge-$Version-win-x64$zipSuffix.zip"
     if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
     & go run ./scripts/packrelease.go -mode zip -out $zip `
         -entry "NetBridge.exe=${exe}:exec" `
@@ -190,7 +190,7 @@ try {
         $fileVersion = ($Version -split '[-+]', 2)[0] + '.0'
         & $iscc '/Q' "/DAppVersion=$Version" "/DAppFileVersion=$fileVersion" "/DDistDir=$OutDir" "/DAnyUIDir=$anyUI" (Join-Path $PSScriptRoot 'installer.iss')
         if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
-        $artifacts.Add((Join-Path $OutDir "NetBridge-$Version-windows-amd64-setup.exe"))
+        $artifacts.Add((Join-Path $OutDir "NetBridge-$Version-win-x64-setup.exe"))
     }
 
     # Write SHA256SUMS.txt in standard sha256sum format (LF line endings).

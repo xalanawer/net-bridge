@@ -179,8 +179,8 @@ jobs:
           Write-Host "Version output: $ver"
           if ($ver -notmatch 'NetBridge 0\.0\.0-ci') { throw "Unexpected --version output: $ver" }
           $releaseFiles = @(
-            'NetBridge-0.0.0-ci-windows-amd64.zip'
-            'NetBridge-0.0.0-ci-windows-amd64-setup.exe'
+            'NetBridge-0.0.0-ci-win-x64.zip'
+            'NetBridge-0.0.0-ci-win-x64-setup.exe'
             'netbridge-smartdns-0.0.0-ci-linux-amd64.tar.gz'
             'netbridge-hysteria-dns-0.0.0-ci-linux-amd64.tar.gz'
             'sbom.cdx.json'
@@ -202,10 +202,10 @@ jobs:
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: NetBridge-windows-amd64
+          name: NetBridge-win-x64
           path: |
-            dist/NetBridge-0.0.0-ci-windows-amd64.zip
-            dist/NetBridge-0.0.0-ci-windows-amd64-setup.exe
+            dist/NetBridge-0.0.0-ci-win-x64.zip
+            dist/NetBridge-0.0.0-ci-win-x64-setup.exe
             dist/*.tar.gz
             dist/sbom.cdx.json
             dist/SHA256SUMS.txt

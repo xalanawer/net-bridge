@@ -39,7 +39,7 @@ git ls-remote https://github.com/xalanawer/net-bridge.git refs/heads/windows-upd
 $version = '0.2.5'
 $package = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
 ./scripts/build.ps1 -Version $version -BuildServer -BuildInstaller
-go run ./scripts/signupdate.go -version $version -zip "dist/NetBridge-$version-windows-amd64.zip" -out $package
+go run ./scripts/signupdate.go -version $version -zip "dist/NetBridge-$version-win-x64.zip" -out $package
 ```
 
 В отдельной копии ветки `windows-updates` замените только `NetBridge.zip` и `NetBridge.sig` из созданного каталога. Сохраните бинарные атрибуты файлов. Укажите исходный коммит в сообщении коммита, проверьте состав и выполните обычный push этой ветки без переписывания истории. Обновление становится доступным сразу после push. Не помещайте в эту ветку ключи, журналы и пользовательские данные. Не запускайте `-init` для выпуска очередной версии.

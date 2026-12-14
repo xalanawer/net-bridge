@@ -22,7 +22,7 @@ powershell.exe -NoProfile -File .\scripts\build.ps1 `
 
 Outputs in `dist/`:
 - `NetBridge.exe` — Windows x64 GUI binary with embedded icon, `VS_VERSION_INFO`, `NetBridge.manifest` (`asInvoker`, PerMonitorV2 DPI, Windows 10/11), and `--version` metadata.
-- `NetBridge-0.2.4-windows-amd64.zip` — Deterministic portable archive containing `NetBridge.exe`, `UpdateNetBridgeDomains.bat`, `client.example.json`, `LICENSE` (GPL-3.0-or-later), `THIRD_PARTY_NOTICES.md`, and `licenses/anyui/{LICENSE,NOTICE}`.
+- `NetBridge-0.2.4-win-x64.zip` — Deterministic portable archive containing `NetBridge.exe`, `UpdateNetBridgeDomains.bat`, `client.example.json`, `LICENSE` (GPL-3.0-or-later), `THIRD_PARTY_NOTICES.md`, and `licenses/anyui/{LICENSE,NOTICE}`.
 - `netbridge-smartdns-0.2.4-linux-amd64.tar.gz` — Deterministic Linux x86-64 SmartDNS/SNI bundle containing `netbridge-smartdns`, `LICENSE`, and `THIRD_PARTY_NOTICES.md`.
 - `netbridge-hysteria-dns-0.2.4-linux-amd64.tar.gz` — Deterministic Linux x86-64 Hysteria DNS bundle containing `netbridge-hysteria-dns`, `LICENSE`, and `THIRD_PARTY_NOTICES.md`.
 - `sbom.cdx.json` — Deterministic CycloneDX 1.5 inventory with the version and component reference of this build.
@@ -67,7 +67,7 @@ $anyUI = (go list -m -f '{{.Dir}}' github.com/kirpicheff/anyui).Trim()
     ".\scripts\installer.iss"
 ```
 
-This creates `dist\NetBridge-0.2.4-windows-amd64-setup.exe`. Both CI and tag Release workflows verify Inno Setup compilation, `--version` output, `SHA256SUMS.txt`, and CycloneDX SBOM + pinned tool digest parity; tag releases also publish GitHub SLSA Build Provenance attestations for all release artifacts, `sbom.cdx.json`, and `SHA256SUMS.txt`. The client downloads `sing-box.exe` and `wintun.dll` on first connect and verifies their SHA-256 hashes.
+This creates `dist\NetBridge-0.2.4-win-x64-setup.exe`. Both CI and tag Release workflows verify Inno Setup compilation, `--version` output, `SHA256SUMS.txt`, and CycloneDX SBOM + pinned tool digest parity; tag releases also publish GitHub SLSA Build Provenance attestations for all release artifacts, `sbom.cdx.json`, and `SHA256SUMS.txt`. The client downloads `sing-box.exe` and `wintun.dll` on first connect and verifies their SHA-256 hashes.
 
 The CI and tag workflows scan tracked files for secrets and private artifacts. Set the GitHub Actions secret `NETBRIDGE_PRIVATE_MARKERS` to a newline-separated list of private endpoints or identifiers to check for without adding their values to the repository.
 

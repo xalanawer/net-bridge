@@ -47,7 +47,7 @@ WizardStyle=modern
 SetupIconFile=..\ui\utils\icon.ico
 UninstallDisplayIcon={app}\NetBridge.exe
 OutputDir={#DistDir}
-OutputBaseFilename=NetBridge-{#AppVersion}-windows-amd64-setup
+OutputBaseFilename=NetBridge-{#AppVersion}-win-x64-setup
 CloseApplications=yes
 RestartApplications=no
 

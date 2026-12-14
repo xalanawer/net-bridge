@@ -63,13 +63,13 @@ flowchart TD
 
 ## Installation
 
-Prebuilt binaries (`NetBridge-<version>-windows-amd64-setup.exe`, portable ZIP, Linux server bundles, and `SHA256SUMS.txt`) are published on the [Releases](https://github.com/xalanawer/net-bridge/releases) page. You can also [build from source](BUILD.md).
+Prebuilt binaries (`NetBridge-<version>-win-x64-setup.exe`, portable ZIP, Linux server bundles, and `SHA256SUMS.txt`) are published on the [Releases](https://github.com/xalanawer/net-bridge/releases) page. You can also [build from source](BUILD.md).
 
 ### Portable ZIP (Windows)
-1. Download `NetBridge-<version>-windows-amd64.zip` and `SHA256SUMS.txt` from Releases.
+1. Download `NetBridge-<version>-win-x64.zip` and `SHA256SUMS.txt` from Releases.
 2. Verify the SHA-256 checksum (and optional GitHub SLSA Build Provenance via `gh attestation verify`):
    ```powershell
-   Get-FileHash .\NetBridge-<version>-windows-amd64.zip -Algorithm SHA256
+   Get-FileHash .\NetBridge-<version>-win-x64.zip -Algorithm SHA256
    ```
 3. Extract to a folder of your choice and run `NetBridge.exe`.
 4. On first connection, NetBridge downloads pinned `sing-box` and `wintun.dll` from their official upstream releases, verifies SHA-256 digests, and stores them in `%LOCALAPPDATA%\NetBridge\tools` (alongside `LICENSE-sing-box.txt` and `LICENSE-wintun.txt`).
@@ -79,7 +79,7 @@ Prebuilt binaries (`NetBridge-<version>-windows-amd64-setup.exe`, portable ZIP, 
 > **Windows SmartScreen / UAC Notice:** Official GitHub releases are currently unsigned (no commercial Authenticode certificate). Windows SmartScreen may show *"Windows protected your PC"* on first launch and UAC will display *"Unknown publisher"* when elevating `--tun-worker`. Verify `SHA256SUMS.txt` or GitHub SLSA provenance before running, or build from source.
 
 ### Windows Installer
-An Inno Setup script is provided at [scripts/installer.iss](../scripts/installer.iss) for building a standard Windows installer/uninstaller (`NetBridge-<version>-windows-amd64-setup.exe`).
+An Inno Setup script is provided at [scripts/installer.iss](../scripts/installer.iss) for building a standard Windows installer/uninstaller (`NetBridge-<version>-win-x64-setup.exe`).
 
 ### Profile Locations
 - NetBridge uses `client.local.json` next to `NetBridge.exe` in a trusted local folder. Automatic profile selection excludes temporary folders, Desktop, Downloads and Public.

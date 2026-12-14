@@ -131,8 +131,8 @@ jobs:
         run: |
           $ver = $env:TAG.Substring(1)
           $releaseFiles = @(
-            "NetBridge-$ver-windows-amd64.zip"
-            "NetBridge-$ver-windows-amd64-setup.exe"
+            "NetBridge-$ver-win-x64.zip"
+            "NetBridge-$ver-win-x64-setup.exe"
             "netbridge-smartdns-$ver-linux-amd64.tar.gz"
             "netbridge-hysteria-dns-$ver-linux-amd64.tar.gz"
             'sbom.cdx.json'

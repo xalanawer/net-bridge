@@ -63,13 +63,13 @@ flowchart TD
 
 ## Установка
 
-Готовые сборки (`NetBridge-<version>-windows-amd64-setup.exe`, портативный ZIP, серверные архивы и `SHA256SUMS.txt`) публикуются во вкладке [Releases](https://github.com/xalanawer/net-bridge/releases). При желании приложение также можно [собрать локально из исходного кода](docs/BUILD.md).
+Готовые сборки (`NetBridge-<version>-win-x64-setup.exe`, портативный ZIP, серверные архивы и `SHA256SUMS.txt`) публикуются во вкладке [Releases](https://github.com/xalanawer/net-bridge/releases). При желании приложение также можно [собрать локально из исходного кода](docs/BUILD.md).
 
 ### Портативный ZIP-архив (Windows)
-1. Скачайте `NetBridge-<version>-windows-amd64.zip` и `SHA256SUMS.txt` из раздела Releases.
+1. Скачайте `NetBridge-<version>-win-x64.zip` и `SHA256SUMS.txt` из раздела Releases.
 2. Проверьте контрольную сумму SHA-256:
    ```powershell
-   Get-FileHash .\NetBridge-<version>-windows-amd64.zip -Algorithm SHA256
+   Get-FileHash .\NetBridge-<version>-win-x64.zip -Algorithm SHA256
    ```
 3. Распакуйте архив в удобную папку и запустите `NetBridge.exe`.
 4. При первом подключении приложение загрузит официальные архивы `sing-box` и `wintun.dll`, проверит их SHA-256 и распакует в `%LOCALAPPDATA%\NetBridge\tools` вместе с файлами лицензий (`LICENSE-sing-box.txt`, `LICENSE-wintun.txt`).
