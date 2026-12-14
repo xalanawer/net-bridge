@@ -16,7 +16,7 @@ This document accurately describes what data NetBridge handles, every network de
 0. **Application update (optional)** — Git HTTPS fetch of `windows-updates`. See [Updates](UPDATES.md) for local checkout and backup retention.
 1. **Runtime component downloads (user-initiated on first connect / setup):**
    - `https://github.com/SagerNet/sing-box/releases/download/v1.14.7/sing-box-1.14.7-windows-amd64.zip`
-   - `https://www.wintun.net/builds/wintun-0.14.1.zip`
+   - `https://www.wintun.net/builds/wintun-0.14.1.zip` (only when no SHA-256-verified bundled `wintun.dll` is present next to `NetBridge.exe`; prebuilt release ZIP/installer packages bundle `wintun.dll` and do not contact `www.wintun.net`)
 2. **User-configured VPS connections:**
    - **Self-Hosted setup/management:** SSH (`TCP/22` or custom SSH port) to the IPv4 entered by the user (host-key SHA-256 pinned).
    - **Self-Hosted tunnel:** Hysteria 2 (`UDP/443` or custom port) to the user's VPS.

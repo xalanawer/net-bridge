@@ -121,7 +121,7 @@ jobs:
           $fileVer = if (($coreVer -split '\.').Count -eq 3) { "$coreVer.0" } else { $coreVer }
           $anyUI = (& go list -m -f '{{.Dir}}' github.com/kirpicheff/anyui).Trim()
           if ($LASTEXITCODE -ne 0 -or -not $anyUI) { throw 'AnyUI module directory is unavailable.' }
-          & $iscc "/DAppVersion=$ver" "/DAppFileVersion=$fileVer" "/DDistDir=..\dist" "/DAnyUIDir=$anyUI" ".\scripts\installer.iss"
+          & $iscc "/DAppVersion=$ver" "/DAppFileVersion=$fileVer" "/DDistDir=..\dist" "/DAnyUIDir=$anyUI" "/DWintunDir=..\dist\wintun" ".\scripts\installer.iss"
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
 
       - name: Verify release artifact set and generate SHA256SUMS.txt

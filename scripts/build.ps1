@@ -3,12 +3,13 @@ param(
     [ValidateSet('Release', 'Debug')]
     [string]$Configuration = 'Release',
     [ValidatePattern('^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$')]
-    [string]$Version = '0.2.4',
+    [string]$Version = '0.2.5',
     [ValidatePattern('^[0-9A-Za-z._-]*$')]
     [string]$Commit = '',
     [string]$OutDir = '',
     [switch]$BuildServer,
     [switch]$BuildInstaller,
+    [switch]$SkipWintun,
     [switch]$SkipTests,
     [switch]$InPlace
 )
@@ -36,6 +37,59 @@ try {
     New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
     $OutDir = (Get-Item -LiteralPath $OutDir).FullName
     if ($BuildInstaller -and $Configuration -ne 'Release') { throw 'The installer requires a Release build.' }
+    if ($BuildInstaller -and $SkipWintun) { throw 'The release installer requires official wintun.dll (do not combine -BuildInstaller with -SkipWintun).' }
+
+    $wintunDir = $null
+    if (-not $SkipWintun) {
+        $wintunUrl = 'https://www.wintun.net/builds/wintun-0.14.1.zip'
+        $wintunZipSha256 = '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51'
+        $wintunDllSha256 = 'e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce'
+        $cacheDir = Join-Path $env:LOCALAPPDATA 'NetBridgeBuildCache'
+        $cachedZip = Join-Path $cacheDir 'wintun-0.14.1.zip'
+        $haveValidZip = $false
+        if (Test-Path -LiteralPath $cachedZip -PathType Leaf) {
+            $cachedHash = (Get-FileHash -LiteralPath $cachedZip -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($cachedHash -eq $wintunZipSha256) { $haveValidZip = $true }
+        }
+        if (-not $haveValidZip) {
+            New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
+            $tmpZip = Join-Path $cacheDir ('wintun-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+            try {
+                [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+                Invoke-WebRequest -Uri $wintunUrl -OutFile $tmpZip -UseBasicParsing -TimeoutSec 60
+                $dlHash = (Get-FileHash -LiteralPath $tmpZip -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($dlHash -ne $wintunZipSha256) {
+                    throw "wintun-0.14.1.zip SHA-256 mismatch (got $dlHash)."
+                }
+                Move-Item -LiteralPath $tmpZip -Destination $cachedZip -Force
+            }
+            finally {
+                if (Test-Path -LiteralPath $tmpZip) { Remove-Item -LiteralPath $tmpZip -Force -ErrorAction SilentlyContinue }
+            }
+        }
+        $wintunDir = Join-Path $OutDir 'wintun'
+        New-Item -ItemType Directory -Path $wintunDir -Force | Out-Null
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $zipArchive = [IO.Compression.ZipFile]::OpenRead($cachedZip)
+        try {
+            $dllEntry = $zipArchive.GetEntry('wintun/bin/amd64/wintun.dll')
+            $licEntry = $zipArchive.GetEntry('wintun/LICENSE.txt')
+            if ($null -eq $dllEntry -or $null -eq $licEntry) {
+                throw 'Official wintun-0.14.1.zip is missing expected entries.'
+            }
+            $dllOut = Join-Path $wintunDir 'wintun.dll'
+            $licOut = Join-Path $wintunDir 'LICENSE-wintun.txt'
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($dllEntry, $dllOut, $true)
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($licEntry, $licOut, $true)
+        }
+        finally {
+            $zipArchive.Dispose()
+        }
+        $dllHash = (Get-FileHash -LiteralPath (Join-Path $wintunDir 'wintun.dll') -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($dllHash -ne $wintunDllSha256) {
+            throw "Extracted wintun.dll SHA-256 mismatch (got $dllHash)."
+        }
+    }
 
     $git = Get-Command git -ErrorAction SilentlyContinue
     $hasGit = $git -and (Test-Path -LiteralPath (Join-Path $root '.git'))
@@ -154,21 +208,31 @@ try {
 
     }
 
-    # Package Portable ZIP deterministically with proper license layout (never bundling sing-box or wintun).
+    # Package Portable ZIP deterministically with proper license layout (bundles verified official wintun.dll unless -SkipWintun; never bundles sing-box).
     $anyUI = (& go list -m -f '{{.Dir}}' github.com/kirpicheff/anyui).Trim()
     if ($LASTEXITCODE -ne 0 -or -not $anyUI) { throw 'AnyUI module directory is unavailable.' }
 
     $zipSuffix = if ($Configuration -eq 'Debug') { '-debug' } else { '' }
     $zip = Join-Path $OutDir "NetBridge-$Version-win-x64$zipSuffix.zip"
     if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
-    & go run ./scripts/packrelease.go -mode zip -out $zip `
-        -entry "NetBridge.exe=${exe}:exec" `
-        -entry "UpdateNetBridgeDomains.bat=$(Join-Path $root 'UpdateNetBridgeDomains.bat'):exec" `
-        -entry "client.example.json=$(Join-Path $root 'client.example.json')" `
-        -entry "LICENSE=$(Join-Path $root 'LICENSE')" `
-        -entry "THIRD_PARTY_NOTICES.md=$(Join-Path $root 'docs\THIRD_PARTY_NOTICES.md')" `
-        -entry "licenses/anyui/LICENSE=$(Join-Path $anyUI 'LICENSE')" `
-        -entry "licenses/anyui/NOTICE=$(Join-Path $anyUI 'NOTICE')"
+    $zipArgs = @(
+        '-mode', 'zip',
+        '-out', $zip,
+        '-entry', "NetBridge.exe=${exe}:exec",
+        '-entry', "UpdateNetBridgeDomains.bat=$(Join-Path $root 'UpdateNetBridgeDomains.bat'):exec",
+        '-entry', "client.example.json=$(Join-Path $root 'client.example.json')",
+        '-entry', "LICENSE=$(Join-Path $root 'LICENSE')",
+        '-entry', "THIRD_PARTY_NOTICES.md=$(Join-Path $root 'docs\THIRD_PARTY_NOTICES.md')",
+        '-entry', "licenses/anyui/LICENSE=$(Join-Path $anyUI 'LICENSE')",
+        '-entry', "licenses/anyui/NOTICE=$(Join-Path $anyUI 'NOTICE')"
+    )
+    if ($wintunDir) {
+        $zipArgs += @(
+            '-entry', "wintun.dll=$(Join-Path $wintunDir 'wintun.dll')",
+            '-entry', "LICENSE-wintun.txt=$(Join-Path $wintunDir 'LICENSE-wintun.txt')"
+        )
+    }
+    & go run ./scripts/packrelease.go @zipArgs
     if ($LASTEXITCODE -ne 0) { throw 'Failed to package portable ZIP.' }
     $artifacts.Add($zip)
 
@@ -188,7 +252,7 @@ try {
         }
         if (-not $iscc) { throw 'Install Inno Setup 6.7.3 or later.' }
         $fileVersion = ($Version -split '[-+]', 2)[0] + '.0'
-        & $iscc '/Q' "/DAppVersion=$Version" "/DAppFileVersion=$fileVersion" "/DDistDir=$OutDir" "/DAnyUIDir=$anyUI" (Join-Path $PSScriptRoot 'installer.iss')
+        & $iscc '/Q' "/DAppVersion=$Version" "/DAppFileVersion=$fileVersion" "/DDistDir=$OutDir" "/DAnyUIDir=$anyUI" "/DWintunDir=$wintunDir" (Join-Path $PSScriptRoot 'installer.iss')
         if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
         $artifacts.Add((Join-Path $OutDir "NetBridge-$Version-win-x64-setup.exe"))
     }

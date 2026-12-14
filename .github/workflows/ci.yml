@@ -169,7 +169,7 @@ jobs:
           if (-not (Test-Path -LiteralPath $iscc)) { throw 'ISCC.exe unavailable.' }
           $anyUI = (& go list -m -f '{{.Dir}}' github.com/kirpicheff/anyui).Trim()
           if ($LASTEXITCODE -ne 0 -or -not $anyUI) { throw 'AnyUI module directory is unavailable.' }
-          & $iscc "/DAppVersion=0.0.0-ci" "/DAppFileVersion=0.0.0.0" "/DDistDir=..\dist" "/DAnyUIDir=$anyUI" ".\scripts\installer.iss"
+          & $iscc "/DAppVersion=0.0.0-ci" "/DAppFileVersion=0.0.0.0" "/DDistDir=..\dist" "/DAnyUIDir=$anyUI" "/DWintunDir=..\dist\wintun" ".\scripts\installer.iss"
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
 
       - name: Verify CLI --version and SHA256SUMS.txt

@@ -29,15 +29,17 @@ NetBridge integrates Go libraries statically at build time and orchestrates exte
 
 ---
 
-## 2. Runtime-Downloaded Windows Components (NOT Bundled)
+## 2. External Windows Runtime Components
 
-NetBridge does **not** redistribute these binaries in its release ZIP archives or installers. Instead, the Windows client downloads official upstream release archives directly on the user's machine, verifies pinned SHA-256 checksums for both archives and extracted binaries, and preserves upstream license files (`LICENSE-sing-box.txt`, `LICENSE-wintun.txt`) alongside extracted files in `%LOCALAPPDATA%\NetBridge\tools`.
+NetBridge does **not** commit third-party binaries into the Git source repository, and does **not** bundle `sing-box.exe` or `libcronet.dll` in release archives or installers — the Windows client downloads the official `sing-box` archive on first connect, verifies pinned SHA-256 digests, and stores files alongside `LICENSE-sing-box.txt` in `%LOCALAPPDATA%\NetBridge\tools`.
+
+For convenience in environments where `www.wintun.net` may be unreachable, official release builds (`NetBridge-*-win-x64.zip` and `NetBridge-*-win-x64-setup.exe`) download and SHA-256-verify the unmodified official `wintun.dll` (`0.14.1`) and `LICENSE-wintun.txt` at build/CI time and bundle them alongside `NetBridge.exe` under the WireGuard Prebuilt Binaries License. The client verifies the bundled `wintun.dll` SHA-256 locally before staging it into `%LOCALAPPDATA%\NetBridge\tools`, and falls back to downloading from `www.wintun.net` for source builds without a bundled copy.
 
 | Component | Pinned Version | Upstream Source | License | Integration | Redistribution Notes |
 | --- | --- | --- | --- | --- | --- |
 | **sing-box** (`sing-box.exe`) | `v1.14.7` | https://github.com/SagerNet/sing-box/releases/tag/v1.14.7 | `GPL-3.0-or-later` with Section 7 additional term (trademark/association restriction) | Downloaded by user at runtime; spawned as separate process via CLI + stdin JSON (`netbridge-sing-box.exe`) | Not bundled. NetBridge is licensed `GPL-3.0-or-later`, avoiding GPLv3 boundary ambiguity. NetBridge does not claim endorsement by or association with SagerNet / sing-box. |
 | **libcronet.dll** (packaged inside official `sing-box` release) | Bundled with `sing-box v1.14.7` | Upstream Chromium / NaïveProxy Cronet build included in SagerNet `sing-box` archive (`SHA-256: 605af9efeb8daeab3926f6c3f34e0f075edf31645e2952be2e2a5dca13a97fc2`) | `BSD-3-Clause` (Chromium) + third-party Chromium component notices | Sidecar DLL staged alongside `netbridge-sing-box.exe` with SHA-256 verification | Not bundled by NetBridge; verified against pinned SHA-256 from official `sing-box` archive. |
-| **Wintun** (`wintun.dll`) | `0.14.1` | https://www.wintun.net/builds/wintun-0.14.1.zip | **WireGuard Prebuilt Binaries License** (proprietary signed binary; upstream source is `GPL-2.0-only`) | Downloaded by user at runtime; loaded by `sing-box` via Wintun Permitted API | Not bundled by NetBridge. Original `LICENSE.txt` is preserved as `LICENSE-wintun.txt` (§3c compliance). Redistribution requires keeping binary unmodified and adhering to WireGuard LLC terms (§3a–§3e). |
+| **Wintun** (`wintun.dll`) | `0.14.1` | https://www.wintun.net/builds/wintun-0.14.1.zip | **WireGuard Prebuilt Binaries License** (proprietary signed binary; upstream source is `GPL-2.0-only`) | Bundled unmodified in release ZIP/installer at build/CI time (with runtime fallback download for source builds); loaded by `sing-box` via Wintun Permitted API | Never committed to Git. Redistributed unmodified in release packages with verbatim `LICENSE-wintun.txt` (§3a–§3e compliance) and verified by SHA-256 at build time and runtime. |
 
 > **Note on WebView2:** NetBridge does **not** use WebView2, Electron, or Chromium Embedded Framework. Its Windows GUI is built natively with `github.com/kirpicheff/anyui`.
 
@@ -218,7 +220,7 @@ In addition, no derivative work may use the name or imply association
 with this application without prior consent.
 ```
 
-### WireGuard Wintun Prebuilt Binaries (Runtime-Downloaded — Proprietary Signed Binary)
+### WireGuard Wintun Prebuilt Binaries (Bundled in Release Packages / Runtime Fallback — Proprietary Signed Binary)
 
 ```text
 Copyright WireGuard LLC. Distributed under the Wintun Prebuilt Binaries License

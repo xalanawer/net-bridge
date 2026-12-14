@@ -42,7 +42,7 @@ python -m unittest discover -s server/selfhost -p "*test*.py" -v
 ## Security & Privacy Rules for Pull Requests
 
 1. **Never commit secrets or private infrastructure:** No real server IPs, private domains, SSH keys, TLS keys, DPAPI blobs, `client.local.json`, or `netbridge://v1/...` keys. Use RFC 2606 (`example.com`) and RFC 5737 (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`) placeholders in tests and docs.
-2. **Never bundle third-party binaries:** Do not commit or package `sing-box.exe`, `libcronet.dll`, `wintun.dll`, `hysteria`, `dnsproxy`, or `caddy` into the repository or release ZIPs.
+2. **Never commit third-party binaries to Git:** Do not commit `sing-box.exe`, `libcronet.dll`, `wintun.dll`, `hysteria`, `dnsproxy`, or `caddy` into the source repository. Official `wintun.dll` (`0.14.1`) is downloaded and SHA-256-verified only at build/CI packaging time by `scripts/build.ps1`.
 3. **Preserve SHA-256 verification:** Any update to runtime component URLs in `tools.go`, `tunnel_windows.go`, or `server/selfhost/install.py` must update all pinned SHA-256 digests and `docs/THIRD_PARTY_NOTICES.md` / `sbom.cdx.json`.
 4. **Do not weaken security boundaries:** Changes affecting `--tun-worker`, Named Pipe ACLs, `%ProgramData%\NetBridge\runtime` staging, or server ACLs require accompanying unit tests.
 

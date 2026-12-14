@@ -6,21 +6,87 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 	"unsafe"
 
 	"github.com/xalanawer/net-bridge/internal/update"
 	"golang.org/x/sys/windows"
 )
+
+// normalizeUpdateArchive accepts either a canonical 7-file update ZIP or a
+// release portable ZIP that additionally bundles official wintun.dll and
+// LICENSE-wintun.txt, producing a deterministic 7-file NetBridge.zip compatible
+// with all installed client versions.
+func normalizeUpdateArchive(raw []byte) ([]byte, error) {
+	if _, err := update.Unpack(raw); err == nil {
+		return raw, nil
+	}
+	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		return nil, err
+	}
+	extras := []string{"wintun.dll", "LICENSE-wintun.txt"}
+	files := make(map[string][]byte, len(update.Files))
+	modes := make(map[string]os.FileMode, len(update.Files))
+	for _, f := range zr.File {
+		if slices.Contains(extras, f.Name) {
+			continue
+		}
+		if !slices.Contains(update.Files, f.Name) || files[f.Name] != nil || !f.Mode().IsRegular() {
+			return nil, fmt.Errorf("unexpected archive entry %q", f.Name)
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return nil, err
+		}
+		b, readErr := io.ReadAll(io.LimitReader(rc, update.MaxArchive+1))
+		closeErr := rc.Close()
+		if readErr != nil || closeErr != nil {
+			return nil, errors.Join(readErr, closeErr)
+		}
+		files[f.Name] = b
+		modes[f.Name] = f.Mode()
+	}
+	if len(files) != len(update.Files) {
+		return nil, update.ErrPackage
+	}
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	fixedEpoch := time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, name := range update.Files {
+		hdr := &zip.FileHeader{
+			Name:     name,
+			Method:   zip.Deflate,
+			Modified: fixedEpoch,
+		}
+		hdr.SetMode(modes[name])
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := w.Write(files[name]); err != nil {
+			return nil, err
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
 
 func protect(data []byte, encrypt bool) ([]byte, error) {
 	if len(data) == 0 || len(data) > 4096 {
@@ -106,7 +172,11 @@ func sign() error {
 	if strings.TrimSpace(string(pub)) != base64.StdEncoding.EncodeToString(key.Public().(ed25519.PublicKey)) {
 		return errors.New("signing identity differs from pinned public key")
 	}
-	data, err := os.ReadFile(*src)
+	rawData, err := os.ReadFile(*src)
+	if err != nil {
+		return err
+	}
+	data, err := normalizeUpdateArchive(rawData)
 	if err != nil {
 		return err
 	}

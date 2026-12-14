@@ -1,12 +1,12 @@
 ﻿; NetBridge Windows Installer Script (Inno Setup 6)
-; Builds an installer for NetBridge without bundling third-party runtime
-; binaries (sing-box and Wintun are downloaded on demand with SHA-256 verification).
+; Bundles NetBridge along with SHA-256-verified official wintun.dll and
+; LICENSE-wintun.txt staged at build time (sing-box is downloaded on demand).
 
 #ifndef AppVersion
-  #define AppVersion "0.2.4"
+  #define AppVersion "0.2.5"
 #endif
 #ifndef AppFileVersion
-  #define AppFileVersion "0.2.4.0"
+  #define AppFileVersion "0.2.5.0"
 #endif
 #ifndef DistDir
   #define DistDir "..\dist"
@@ -16,6 +16,12 @@
 #endif
 #if AnyUIDir == ""
   #error "AnyUIDir must not be empty."
+#endif
+#ifndef WintunDir
+  #error "WintunDir must be defined via /DWintunDir=<path> so official wintun.dll and LICENSE-wintun.txt are bundled."
+#endif
+#if WintunDir == ""
+  #error "WintunDir must not be empty."
 #endif
 
 [Setup]
@@ -70,6 +76,8 @@ Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion notimestamp
 Source: "..\docs\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion notimestamp
 Source: "{#AnyUIDir}\LICENSE"; DestDir: "{app}\licenses\anyui"; Flags: ignoreversion notimestamp
 Source: "{#AnyUIDir}\NOTICE"; DestDir: "{app}\licenses\anyui"; Flags: ignoreversion notimestamp
+Source: "{#WintunDir}\wintun.dll"; DestDir: "{app}"; Flags: ignoreversion notimestamp
+Source: "{#WintunDir}\LICENSE-wintun.txt"; DestDir: "{app}"; Flags: ignoreversion notimestamp
 
 [Icons]
 Name: "{autoprograms}\NetBridge"; Filename: "{app}\NetBridge.exe"

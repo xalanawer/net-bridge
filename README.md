@@ -31,7 +31,7 @@
 ### Клиент Windows
 - Windows 10 или Windows 11 (`x64`).
 - Подтверждение UAC при запуске сетевого адаптера TUN (поддерживаются как учётные записи администраторов, так и стандартные учётные записи с вводом пароля администратора).
-- Доступ в интернет при первом подключении для загрузки официальных архивов `sing-box` и `wintun.dll` с проверкой SHA-256.
+- Доступ в интернет при первом подключении для загрузки официального архива `sing-box` (+ `libcronet.dll`) с GitHub с проверкой SHA-256. Официальный драйвер `wintun.dll` уже включён в готовые релизные сборки (для ручной сборки из исходников без него дополнительно потребуется доступ к `wintun.net`).
 
 ### Сервер Linux VPS (Self-Hosted)
 - Linux `x86_64` с `systemd >= 247` (Ubuntu 22.04+, Debian 11+, Rocky/AlmaLinux 9+ и совместимые дистрибутивы).
@@ -63,7 +63,7 @@ flowchart TD
 
 ## Установка
 
-Готовые сборки (`NetBridge-<version>-win-x64-setup.exe`, портативный ZIP, серверные архивы и `SHA256SUMS.txt`) публикуются во вкладке [Releases](https://github.com/xalanawer/net-bridge/releases). При желании приложение также можно [собрать локально из исходного кода](docs/BUILD.md).
+Готовые сборки (`NetBridge-<version>-win-x64-setup.exe`, портативный ZIP, серверные архивы и `SHA256SUMS.txt`) публикуются во вкладке [Releases](https://github.com/xalanawer/net-bridge/releases). В готовые релизные сборки для Windows (`setup.exe` и `.zip`) **уже включён официальный подписанный `wintun.dll` (`0.14.1`) и его лицензия `LICENSE-wintun.txt`** — скачивать их отдельно с `wintun.net` не требуется. При желании приложение также можно [собрать локально из исходного кода](docs/BUILD.md).
 
 ### Портативный ZIP-архив (Windows)
 1. Скачайте `NetBridge-<version>-win-x64.zip` и `SHA256SUMS.txt` из раздела Releases.
@@ -72,9 +72,9 @@ flowchart TD
    Get-FileHash .\NetBridge-<version>-win-x64.zip -Algorithm SHA256
    ```
 3. Распакуйте архив в удобную папку и запустите `NetBridge.exe`.
-4. При первом подключении приложение загрузит официальные архивы `sing-box` и `wintun.dll`, проверит их SHA-256 и распакует в `%LOCALAPPDATA%\NetBridge\tools` вместе с файлами лицензий (`LICENSE-sing-box.txt`, `LICENSE-wintun.txt`).
+4. При первом подключении приложение проверит SHA-256 встроенного `wintun.dll` локально (без обращения к `wintun.net`) и загрузит с GitHub только официальный архив `sing-box` (+ `libcronet.dll`), проверит его SHA-256 и распакует компоненты в `%LOCALAPPDATA%\NetBridge\tools` вместе с файлами лицензий (`LICENSE-sing-box.txt`, `LICENSE-wintun.txt`).
 
-> Бинарные файлы `sing-box.exe` и `wintun.dll` не включаются в релизные архивы и инсталлятор NetBridge.
+> Бинарные файлы `sing-box.exe` и `libcronet.dll` не включаются в релизные архивы и инсталлятор NetBridge. Официальный неизменённый `wintun.dll` (`0.14.1`) и `LICENSE-wintun.txt` добавляются **только в готовые релизные сборки** на этапе сборки/CI с проверкой SHA-256 (в самом Git-репозитории бинарный файл не хранится).
 >
 > **Примечание о Windows SmartScreen и UAC:** релизные сборки на GitHub пока не имеют коммерческой цифровой подписи Authenticode. При первом запуске Windows SmartScreen может показать предупреждение, а UAC — «Неизвестный издатель» при запуске `--tun-worker`. Перед запуском проверяйте `SHA256SUMS.txt` и SLSA-аттестацию GitHub (`gh attestation verify`) либо соберите приложение из исходного кода.
 
@@ -110,14 +110,20 @@ flowchart TD
 
 ## Сборка из исходного кода
 
+> [!WARNING]
+> **Важно при работе с исходным кодом (`wintun.dll`):** бинарный `wintun.dll` **намеренно не хранится в исходном коде репозитория** — он скачивается с проверкой SHA-256 и добавляется **только в готовые релизные сборки** (`setup.exe` и `.zip`) на этапе сборки/CI.
+>
+> - При сборке через `.\scripts\build.ps1` скрипт автоматически скачает официальный `wintun-0.14.1.zip` с `www.wintun.net` (или использует локальный кэш `%LOCALAPPDATA%\NetBridgeBuildCache`), проверит SHA-256 и вложит `wintun.dll` + `LICENSE-wintun.txt` в архив и установщик.
+> - Если вы собираете или запускаете код напрямую через `go build .`, `go run .` либо `.\scripts\build.ps1 -SkipWintun`, файла `wintun.dll` рядом с `NetBridge.exe` не будет — при первом подключении клиент попытается загрузить его с `www.wintun.net`. Если `wintun.net` недоступен в вашей сети, используйте готовую сборку из вкладки [Releases](https://github.com/xalanawer/net-bridge/releases) или положите официальный `wintun.dll` (`0.14.1`) вручную в `%LOCALAPPDATA%\NetBridge\tools` либо рядом с `NetBridge.exe`.
+
 Требуется Go `1.27.5` (согласно [go.mod](go.mod)) на Windows `x64`.
 
 ```powershell
-# Сборка Release Portable ZIP + Linux-архивов сервера (.tar.gz) + SHA256SUMS.txt в каталог dist/
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.2.4 -BuildServer
+# Сборка Release Portable ZIP (с официальным wintun.dll) + Linux-архивов сервера (.tar.gz) + SHA256SUMS.txt в каталог dist/
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.2.5 -BuildServer
 
 # Отладочная сборка (Debug)
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.2.4
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.2.5
 ```
 
 Подробнее о сборке, Inno Setup и тестировании: [docs/BUILD.md](docs/BUILD.md).

@@ -4,6 +4,13 @@ All notable changes to NetBridge are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.5] - 2026-12-14
+
+- Bundled SHA-256-verified official `wintun.dll` (`0.14.1`) and `LICENSE-wintun.txt` into Windows release ZIP and Inno Setup installer at build/CI time (while keeping the Git source tree free of binaries).
+- Added local SHA-256-verified staging of bundled `wintun.dll` in `tools.go` so release installations do not need to contact `www.wintun.net`, with runtime download fallback for pure source builds.
+- Normalized `scripts/signupdate.go` to emit canonical 7-file signed update archives for `windows-updates`, preserving full compatibility with existing clients (`0.2.2`+).
+- Updated Russian and English READMEs and docs with clear guidance on bundled Wintun in releases vs. building from source.
+
 ## [0.2.4] - 2026-12-14
 
 - Moved auxiliary Markdown files (`CHANGELOG.md`, `CODE_OF_CONDUCT.md`, `CONTRIBUTING.md`, `SECURITY.md`, `THIRD_PARTY_NOTICES.md`, `README_EN.md`) into `docs/` and switched the root `README.md` to Russian.

@@ -407,3 +407,51 @@ func TestRuntimeSnapshotSharingViolationPreservesState(t *testing.T) {
 		t.Fatalf("snapshot was lost: %v", err)
 	}
 }
+
+func TestInstallBundledComponentFromDir(t *testing.T) {
+	payload := []byte("verified-bundled-wintun")
+	sum := fmt.Sprintf("%x", sha256.Sum256(payload))
+	comp := component{
+		file:        "wintun.dll",
+		fileDigest:  sum,
+		licenseDest: "LICENSE-wintun.txt",
+	}
+
+	t.Run("missing", func(t *testing.T) {
+		ok, err := installBundledComponentFromDir(t.TempDir(), t.TempDir(), comp)
+		if err != nil || ok {
+			t.Fatalf("expected missing bundled component to fall back: ok=%t err=%v", ok, err)
+		}
+	})
+
+	t.Run("valid", func(t *testing.T) {
+		src, dst := t.TempDir(), t.TempDir()
+		if err := os.WriteFile(filepath.Join(src, comp.file), payload, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(src, comp.licenseDest), []byte("wintun license"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		ok, err := installBundledComponentFromDir(src, dst, comp)
+		if err != nil || !ok {
+			t.Fatalf("expected bundled component install: ok=%t err=%v", ok, err)
+		}
+		if !installed(dst, comp) {
+			t.Fatal("bundled component not verified in destination")
+		}
+		if got, err := os.ReadFile(filepath.Join(dst, comp.licenseDest)); err != nil || string(got) != "wintun license" {
+			t.Fatalf("license not copied: %v", err)
+		}
+	})
+
+	t.Run("tampered", func(t *testing.T) {
+		src, dst := t.TempDir(), t.TempDir()
+		if err := os.WriteFile(filepath.Join(src, comp.file), []byte("tampered"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		ok, err := installBundledComponentFromDir(src, dst, comp)
+		if err == nil || ok || installed(dst, comp) {
+			t.Fatalf("accepted tampered bundled component: ok=%t err=%v", ok, err)
+		}
+	})
+}

@@ -31,7 +31,7 @@ Its goal is selective routing: only domains and networks listed in your routing 
 ### Windows Client
 - Windows 10 or Windows 11 (`x64`).
 - Administrator approval (UAC prompt) when starting the virtual TUN adapter (standard user accounts with over-the-shoulder UAC elevation are supported).
-- Internet access on first connect to download official `sing-box` and `wintun.dll` archives (SHA-256 verified).
+- Internet access on first connect to download the official `sing-box` (+ `libcronet.dll`) archive from GitHub (SHA-256 verified). Official `wintun.dll` is already bundled in prebuilt releases (source builds without bundled Wintun also fetch it from `wintun.net`).
 
 ### Linux VPS (Self-Hosted)
 - Linux `x86_64` with `systemd >= 247` (Ubuntu 22.04+, Debian 11+, Rocky/AlmaLinux 9+, etc.).
@@ -63,7 +63,7 @@ flowchart TD
 
 ## Installation
 
-Prebuilt binaries (`NetBridge-<version>-win-x64-setup.exe`, portable ZIP, Linux server bundles, and `SHA256SUMS.txt`) are published on the [Releases](https://github.com/xalanawer/net-bridge/releases) page. You can also [build from source](BUILD.md).
+Prebuilt binaries (`NetBridge-<version>-win-x64-setup.exe`, portable ZIP, Linux server bundles, and `SHA256SUMS.txt`) are published on the [Releases](https://github.com/xalanawer/net-bridge/releases) page. Prebuilt Windows releases (`setup.exe` and `.zip`) **already bundle the official signed `wintun.dll` (`0.14.1`) and `LICENSE-wintun.txt`**, fetched and SHA-256-verified at release build time so end users do not need access to `wintun.net`. You can also [build from source](BUILD.md).
 
 ### Portable ZIP (Windows)
 1. Download `NetBridge-<version>-win-x64.zip` and `SHA256SUMS.txt` from Releases.
@@ -72,9 +72,9 @@ Prebuilt binaries (`NetBridge-<version>-win-x64-setup.exe`, portable ZIP, Linux 
    Get-FileHash .\NetBridge-<version>-win-x64.zip -Algorithm SHA256
    ```
 3. Extract to a folder of your choice and run `NetBridge.exe`.
-4. On first connection, NetBridge downloads pinned `sing-box` and `wintun.dll` from their official upstream releases, verifies SHA-256 digests, and stores them in `%LOCALAPPDATA%\NetBridge\tools` (alongside `LICENSE-sing-box.txt` and `LICENSE-wintun.txt`).
+4. On first connection, NetBridge verifies the bundled `wintun.dll` locally (without contacting `wintun.net`), downloads the pinned `sing-box` (+ `libcronet.dll`) archive from GitHub, verifies SHA-256 digests, and stages them in `%LOCALAPPDATA%\NetBridge\tools` (alongside `LICENSE-sing-box.txt` and `LICENSE-wintun.txt`).
 
-> Neither `sing-box.exe` nor `wintun.dll` is bundled in NetBridge archives or installers.
+> Neither `sing-box.exe` nor `libcronet.dll` is bundled in NetBridge archives or installers. The unmodified official `wintun.dll` (`0.14.1`) and `LICENSE-wintun.txt` are added **only to release archives/installers at build/CI time** with SHA-256 verification and are never committed to the Git source tree.
 >
 > **Windows SmartScreen / UAC Notice:** Official GitHub releases are currently unsigned (no commercial Authenticode certificate). Windows SmartScreen may show *"Windows protected your PC"* on first launch and UAC will display *"Unknown publisher"* when elevating `--tun-worker`. Verify `SHA256SUMS.txt` or GitHub SLSA provenance before running, or build from source.
 
@@ -110,14 +110,20 @@ NetBridge pulls the `windows-updates` branch into a temporary directory, verifie
 
 ## Building from Source
 
+> [!WARNING]
+> **Notice when working with source code (`wintun.dll`):** The binary `wintun.dll` is **intentionally not committed to this Git repository** — it is fetched with SHA-256 verification and bundled **only in prebuilt release artifacts** (`setup.exe` and `.zip`) during build/CI.
+>
+> - Running `.\scripts\build.ps1` automatically fetches the official `wintun-0.14.1.zip` from `www.wintun.net` (or reuses the verified cache in `%LOCALAPPDATA%\NetBridgeBuildCache`) and bundles `wintun.dll` + `LICENSE-wintun.txt` into the output archive and installer.
+> - If you build/run directly via `go build .`, `go run .`, or `.\scripts\build.ps1 -SkipWintun`, no `wintun.dll` is placed next to `NetBridge.exe`, so the client will attempt to download it from `www.wintun.net` on first connect (or you can place official `wintun.dll` 0.14.1 manually in `%LOCALAPPDATA%\NetBridge\tools` or next to `NetBridge.exe`, or use a prebuilt archive from [Releases](https://github.com/xalanawer/net-bridge/releases)).
+
 Requires Go `1.27.5` (matching [go.mod](../go.mod)) on Windows `x64`.
 
 ```powershell
-# Release Portable ZIP + Linux server tarballs + SHA256SUMS.txt into dist/
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.2.4 -BuildServer
+# Release Portable ZIP (with official wintun.dll) + Linux server tarballs + SHA256SUMS.txt into dist/
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.2.5 -BuildServer
 
 # Debug build
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.2.4
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.2.5
 ```
 
 See [BUILD.md](BUILD.md) for Inno Setup installer compilation, cross-compiling Linux server binaries, and running tests.

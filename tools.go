@@ -79,6 +79,9 @@ func installComponent(ctx context.Context, directory string, c component) error 
 	if installed(directory, c) {
 		return nil
 	}
+	if ok, err := installBundledComponent(directory, c); err == nil && ok {
+		return nil
+	}
 	if err := os.MkdirAll(directory, 0700); err != nil {
 		return err
 	}
@@ -263,4 +266,47 @@ func extractEntry(reader *zip.ReadCloser, directory, matchName, exact, destName 
 
 func verifyComponentFile(directory, name, expected string) error {
 	return verifyStagedBinary(filepath.Join(directory, name), expected, false)
+}
+
+func installBundledComponent(directory string, c component) (bool, error) {
+	if c.sidecar != "" || c.fileDigest == "" {
+		return false, nil
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return false, err
+	}
+	return installBundledComponentFromDir(filepath.Dir(exe), directory, c)
+}
+
+func installBundledComponentFromDir(sourceDir, directory string, c component) (bool, error) {
+	if c.sidecar != "" || c.fileDigest == "" || sourceDir == "" {
+		return false, nil
+	}
+	const maxBundledSize = 16 << 20
+	data, err := readRegularFileSafe(filepath.Join(sourceDir, c.file), maxBundledSize)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	if fmt.Sprintf("%x", sha256.Sum256(data)) != c.fileDigest {
+		return false, fmt.Errorf("встроенный файл %s не прошёл проверку SHA-256", c.file)
+	}
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		return false, err
+	}
+	if err := writeFileAtomicSafe(filepath.Join(directory, c.file), data, false); err != nil {
+		return false, err
+	}
+	if c.licenseDest != "" {
+		if lic, err := readRegularFileSafe(filepath.Join(sourceDir, c.licenseDest), 1<<20); err == nil {
+			_ = writeFileAtomicSafe(filepath.Join(directory, c.licenseDest), lic, false)
+		}
+	}
+	if !installed(directory, c) {
+		return false, fmt.Errorf("не удалось подтвердить установку %s", c.file)
+	}
+	return true, nil
 }
