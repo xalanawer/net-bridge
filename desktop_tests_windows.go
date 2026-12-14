@@ -258,6 +258,13 @@ func probeServiceHTTP(ctx context.Context, item serviceTestItem) (time.Duration,
 
 	start := time.Now()
 	resp, err := client.Do(req)
+	if err == nil && (resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented) {
+		// Some endpoints reject HEAD even when their front page is available.
+		_ = resp.Body.Close()
+		get := req.Clone(ctx)
+		get.Method = http.MethodGet
+		resp, err = client.Do(get)
+	}
 	elapsed := time.Since(start)
 	if err != nil {
 		return elapsed, 0, classifyServiceProbeError(err)
@@ -268,7 +275,7 @@ func probeServiceHTTP(ctx context.Context, item serviceTestItem) (time.Duration,
 	if elapsed < time.Millisecond {
 		elapsed = time.Millisecond
 	}
-	if resp.StatusCode == http.StatusUnavailableForLegalReasons || resp.StatusCode >= 500 {
+	if resp.StatusCode < 200 || resp.StatusCode >= 400 {
 		return elapsed, resp.StatusCode, testErrHTTP
 	}
 	return elapsed, resp.StatusCode, testErrNone

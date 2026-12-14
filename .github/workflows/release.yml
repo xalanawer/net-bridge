@@ -20,7 +20,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - uses: actions/setup-python@8d9ed9ac5c53483de85588cdf95a591a75ab59f9 # v5.5.0
+      - uses: actions/setup-python@8d9ed9ac5c53483de85588cdf95a591a75ab9f55 # v5.5.0
         with:
           python-version: "3.12"
       - name: Verify formatting, SBOM parity, Go server tests, and Python installer tests
@@ -91,7 +91,7 @@ jobs:
           go vet -tags netbridge_integration ./...
           if ($LASTEXITCODE -ne 0) { throw 'Integration package vet failed.' }
           $env:CGO_ENABLED = '1'
-          go test -race -count=1 .
+          go test -race -count=1 . ./internal/...
           if ($LASTEXITCODE -ne 0) { throw 'Windows client race tests failed.' }
           Remove-Item Env:CGO_ENABLED -ErrorAction SilentlyContinue
           go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 .

@@ -2,6 +2,10 @@
 
 ## Windows Client
 
+### Why does the update check fail?
+
+Run NetBridge as a standard user. Install Git for Windows with Git Credential Manager in its default location. Confirm repository access with `git ls-remote https://github.com/xalanawer/net-bridge.git refs/heads/windows-updates`. A private GitHub account must have read access. Use [the recovery guide](UPDATES.md) if installation fails. Builds before 0.2.2 need one manual upgrade.
+
 ### Why does Windows show a UAC prompt when clicking Connect?
 NetBridge runs its user interface without administrator rights (`asInvoker`). Creating the virtual Wintun network adapter (`NetBridge`) and updating Windows routing tables requires administrator privileges, so NetBridge launches a separate `--tun-worker` helper via UAC. The helper stays alive while the app runs so subsequent Connect/Disconnect toggles do not re-prompt.
 

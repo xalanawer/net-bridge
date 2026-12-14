@@ -31,6 +31,9 @@ PRIVATE_FILES = (
     "*.tmp",
     "*.pyc",
     "AUDIT_REPORT.md",
+    "FINAL_VERIFICATION_REPORT.md",
+    "NetBridge.sig",
+    "client.json",
     "dist/*",
     "server/smartdns/routes.json",
     "server/smartdns/doh-token",
@@ -46,6 +49,7 @@ ALLOWED_EXAMPLE_JSON = {
 SKIP_DIRS = {".git", "__pycache__", "dist", "tools"}
 
 PATTERNS = (
+    ("GitHub credential", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})\b")),
     ("private key PEM", re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----")),
     ("NetBridge access key", re.compile(r"netbridge://v1/[A-Za-z0-9_-]{40,}")),
     ("local Windows user path", re.compile(r"[A-Z]:[\\/]+Users[\\/]+[\w.-]+[\\/]", re.I)),

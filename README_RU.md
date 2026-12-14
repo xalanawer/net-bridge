@@ -63,6 +63,8 @@ flowchart TD
 
 ## Установка
 
+Пока репозиторий приватный, для первой установки используйте проверенную сборку из `dist` или [соберите её локально](docs/BUILD.md). Публичного выпуска 0.2.2 пока нет.
+
 ### Портативный ZIP-архив (Windows)
 1. Скачайте `NetBridge-<version>-windows-amd64.zip` и `SHA256SUMS.txt` из раздела Releases.
 2. Проверьте контрольную сумму SHA-256:
@@ -100,16 +102,22 @@ flowchart TD
   .\NetBridge.exe --version
   ```
 
+## Как обновить приложение
+
+Начиная с 0.2.2 кнопка **Обновить приложение** доступна в **Настройках** и на экране первого запуска. Для приватного репозитория нужен Git for Windows со входом в GitHub через Git Credential Manager и правом чтения репозитория. Если потребуется, один раз выполните `git credential-manager github login --browser`.
+
+Кнопка выполняет `git pull` из ветки `windows-updates` во временной папке и проверяет подпись Ed25519. Когда появится новая версия, сохраните изменения, отключите туннель и нажмите **Установить и перезапустить**. Обновление сохраняет предыдущие файлы в папке `.netbridge-backup-*` рядом с программой. [Устройство обновлений и восстановление](docs/UPDATES.md).
+
 ## Сборка из исходного кода
 
-Требуется Go `1.27.4` (согласно [go.mod](go.mod)) на Windows `x64`.
+Требуется Go `1.27.5` (согласно [go.mod](go.mod)) на Windows `x64`.
 
 ```powershell
 # Сборка Release Portable ZIP + Linux-архивов сервера (.tar.gz) + SHA256SUMS.txt в каталог dist/
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.2.0 -BuildServer
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.2.2 -BuildServer
 
 # Отладочная сборка (Debug)
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.2.0
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.2.2
 ```
 
 Подробнее о сборке, Inno Setup и тестировании: [docs/BUILD.md](docs/BUILD.md).
@@ -121,7 +129,7 @@ powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Versio
 - **IPv6 в режиме Self-Hosted:** серверный Hysteria 2 использует только IPv4-выход (`public-v4`). Для выбранных доменов запросы `AAAA` получают пустой ответ `NOERROR`, а IPv6-диапазоны Telegram отклоняются локально для быстрого перехода на IPv4 в туннеле.
 - **Конфликты с другими VPN/FakeIP:** одновременный запуск других TUN/VPN-клиентов, использующих диапазон `198.18.0.0/15` или изменяющих таблицу маршрутизации Windows, может вызывать конфликты. См. [docs/FAQ.md](docs/FAQ.md).
 - **Нет автоматического переподключения:** при обрыве связи или недоступности сервера сеанс переходит в состояние ошибки и требует повторного запуска.
-- **Нет встроенного автообновления:** обновление выполняется заменой исполняемого файла или запуском новой версии установщика.
+- Встроенное обновление доступно по запросу в локальной папке с правом записи. Для общей установки в Program Files используйте новый установщик.
 
 ## Конфиденциальность
 

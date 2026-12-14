@@ -3,11 +3,12 @@ param(
     [ValidateSet('Release', 'Debug')]
     [string]$Configuration = 'Release',
     [ValidatePattern('^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$')]
-    [string]$Version = '0.2.1',
+    [string]$Version = '0.2.2',
     [ValidatePattern('^[0-9A-Za-z._-]*$')]
     [string]$Commit = '',
     [string]$OutDir = '',
     [switch]$BuildServer,
+    [switch]$BuildInstaller,
     [switch]$SkipTests,
     [switch]$InPlace
 )
@@ -15,7 +16,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $syso = Join-Path $root 'netbridge_windows_amd64.syso'
-$createdSyso = $false
+$originalSyso = $null
+$generated = $false
+$stageDir = $null
 
 Push-Location -LiteralPath $root
 try {
@@ -31,6 +34,8 @@ try {
         $OutDir = Join-Path $root $OutDir
     }
     New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
+    $OutDir = (Get-Item -LiteralPath $OutDir).FullName
+    if ($BuildInstaller -and $Configuration -ne 'Release') { throw 'The installer requires a Release build.' }
 
     $git = Get-Command git -ErrorAction SilentlyContinue
     $hasGit = $git -and (Test-Path -LiteralPath (Join-Path $root '.git'))
@@ -62,7 +67,10 @@ try {
     }
 
     # Generate Windows PE resource object (icon + VS_VERSION_INFO + application manifest).
-    $createdSyso = -not (Test-Path -LiteralPath $syso)
+    if (Test-Path -LiteralPath $syso) {
+        $originalSyso = [IO.File]::ReadAllBytes($syso)
+    }
+    $generated = $true
     & go run ./scripts/genwinres.go -version $Version -ico ui/utils/icon.ico -manifest scripts/NetBridge.manifest -out $syso
     if ($LASTEXITCODE -ne 0) { throw 'Failed to generate Windows PE resources (.syso).' }
 
@@ -100,8 +108,8 @@ try {
     $artifacts.Add($exe)
 
     if ($BuildServer) {
-        $stageDir = Join-Path $OutDir '.server-staging'
-        New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+        $tmp = Join-Path $OutDir ('.server-staging-' + [Guid]::NewGuid().ToString('N'))
+        $stageDir = (New-Item -ItemType Directory -Path $tmp).FullName
         $prevGOOS = $env:GOOS
         $prevGOARCH = $env:GOARCH
         $prevCgo2 = $env:CGO_ENABLED
@@ -144,7 +152,6 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Failed to package netbridge-hysteria-dns tarball.' }
         $artifacts.Add($hyDnsTar)
 
-        Remove-Item -LiteralPath $stageDir -Recurse -Force
     }
 
     # Package Portable ZIP deterministically with proper license layout (never bundling sing-box or wintun).
@@ -170,6 +177,22 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Failed to generate release SBOM.' }
     $artifacts.Add($sbomPath)
 
+    if ($BuildInstaller) {
+        $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
+        if (-not $iscc) {
+            foreach ($base in @("$env:LOCALAPPDATA\Programs", ${env:ProgramFiles(x86)}, $env:ProgramFiles)) {
+                if (-not $base) { continue }
+                $candidate = Join-Path $base 'Inno Setup 6\ISCC.exe'
+                if (Test-Path -LiteralPath $candidate) { $iscc = $candidate; break }
+            }
+        }
+        if (-not $iscc) { throw 'Install Inno Setup 6.7.3 or later.' }
+        $fileVersion = ($Version -split '[-+]', 2)[0] + '.0'
+        & $iscc '/Q' "/DAppVersion=$Version" "/DAppFileVersion=$fileVersion" "/DDistDir=$OutDir" "/DAnyUIDir=$anyUI" (Join-Path $PSScriptRoot 'installer.iss')
+        if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
+        $artifacts.Add((Join-Path $OutDir "NetBridge-$Version-windows-amd64-setup.exe"))
+    }
+
     # Write SHA256SUMS.txt in standard sha256sum format (LF line endings).
     $sumLines = foreach ($file in $artifacts) {
         $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -181,8 +204,16 @@ try {
     Get-Item -LiteralPath ($artifacts.ToArray() + @($sumsPath)) | Select-Object Name, Length | Format-Table -AutoSize
 }
 finally {
-    if ($createdSyso -and (Test-Path -LiteralPath $syso)) {
+    if ($null -ne $originalSyso) {
+        [IO.File]::WriteAllBytes($syso, $originalSyso)
+    } elseif ($generated -and (Test-Path -LiteralPath $syso)) {
         Remove-Item -LiteralPath $syso -Force -ErrorAction SilentlyContinue
+    }
+    if ($stageDir -and (Split-Path -Parent $stageDir) -eq $OutDir -and (Split-Path -Leaf $stageDir) -match '^\.server-staging-[a-f0-9]{32}$') {
+        foreach ($binary in @('netbridge-smartdns', 'netbridge-hysteria-dns')) {
+            Remove-Item -LiteralPath (Join-Path $stageDir $binary) -Force -ErrorAction SilentlyContinue
+        }
+        [IO.Directory]::Delete($stageDir, $false)
     }
     Pop-Location
 }

@@ -31,6 +31,7 @@ NetBridge separates user interaction from privileged networking into two process
 | Flag | Purpose |
 | --- | --- |
 | `--version` | Prints application version, commit SHA, and build timestamp to stdout and exits. |
+| `--after-update <pid>` | Internal restart flag. Waits up to 45 seconds for the previous desktop before acquiring the single-instance mutex. See [Updates](UPDATES.md). |
 | `--config <path>` | Uses an explicit JSON profile path instead of `client.local.json` / `%LOCALAPPDATA%\NetBridge\client.json`. |
 | `--windows-startup` | Used by the Windows autostart registry entry to start minimized in tray and auto-connect. |
 | `--fresh-client` | Launches an isolated temporary profile under `%LOCALAPPDATA%\NetBridge\test-clients\<id>` for testing first-run key import without altering your primary profile. |

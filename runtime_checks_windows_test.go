@@ -205,25 +205,30 @@ func TestRuntimeLegacyDNSPowerShellCompletion(t *testing.T) {
 	const id = "{AAC026BC-2AB6-41AB-BBBC-F899BC08F098}"
 	// Replace both cmdlet names before launching PowerShell. No NRPT cmdlets
 	// or system DNS configuration are touched, even if a fixture fails.
-	code := legacyDNSScript([]string{id}, unlockerResolver, tunnelResolver)
+	code := legacyDNSScript(unlockerResolver, tunnelResolver)
 	code = strings.NewReplacer("Get-DnsClientNrptRule", "Get-TestRule", "Set-DnsClientNrptRule", "Set-TestRule").Replace(code)
 	fixture := fmt.Sprintf(`function Get-TestRule { return @{Name='%s'; Comment='%s'; NameServers=@('%s')} }
-function Set-TestRule { param($Name, $NameServers) if ($Name -ne '%s' -or $NameServers -ne '%s') {throw 'incorrect arguments'} }
+function Set-TestRule { param($Name, $NameServers) if ($Name -ne '%s' -or $NameServers -ne '%s') {throw 'incorrect arguments'}; $script:written = $true }
 `, id, unlockerMarker, unlockerResolver, id, tunnelResolver)
+	expectWrite := fixture + code + "if (-not $script:written) { throw 'missing write' }\n"
+	longInput := strings.Fields(strings.Repeat("{00000000-0000-0000-0000-000000000000} ", 1000) + id)
 	for _, tc := range []struct {
 		name    string
 		input   string
+		ids     []string
 		wantErr bool
 	}{
-		{"complete", fixture + code, false},
-		{"missing-completion", "exit 0\n", true},
-		{"failed-write", strings.Replace(fixture, "if ($Name", "throw 'simulated failure'; if ($Name", 1) + code, true},
-		{"changed-resolver", strings.Replace(fixture, unlockerResolver, "127.0.0.8", 1) + "function Set-TestRule { throw 'unexpected write' }\n" + code, false},
+		{"complete", expectWrite, []string{id}, false},
+		{"long-list", expectWrite, longInput, false},
+		{"missing-completion", "exit 0\n", []string{id}, true},
+		{"failed-write", strings.Replace(fixture, "if ($Name", "throw 'simulated failure'; if ($Name", 1) + code, []string{id}, true},
+		{"changed-resolver", strings.Replace(fixture, unlockerResolver, "127.0.0.8", 1) + "function Set-TestRule { throw 'unexpected write' }\n" + code, []string{id}, false},
+		{"unselected-id", fixture + "function Set-TestRule { throw 'unexpected write' }\n" + code, []string{longInput[0]}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
-			if err := runLegacyDNSScript(ctx, tc.input); (err != nil) != tc.wantErr {
+			if err := runLegacyDNSScript(ctx, tc.input, tc.ids); (err != nil) != tc.wantErr || ctx.Err() != nil {
 				t.Fatalf("unexpected script result: %v", err)
 			}
 		})

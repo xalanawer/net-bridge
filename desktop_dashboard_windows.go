@@ -891,6 +891,7 @@ func (d *desktop) drawSettings(u *anyui.UI, compact bool) {
 	tr := d.tr()
 	u.Column(spaceXL, func() {
 		u.Label(tr.SettingsTitle, anyui.FontSize(fontDisplay), anyui.Bold(), anyui.TextColor(uiPalette.TextPrimary))
+		d.drawApplicationUpdate(u)
 
 		// Connection group
 		uiGroupSection(u, tr.SectionConnection, func() {
@@ -1070,7 +1071,7 @@ func (d *desktop) drawSettings(u *anyui.UI, compact bool) {
 				uiInsetDivider(u)
 				u.PaddingXY(14, 10, func() {
 					verText := "NetBridge " + appVersion
-					if appCommit != "" && appCommit != "none" {
+					if !compact && appCommit != "" && appCommit != "none" && appCommit != "unknown" {
 						verText += " (" + appCommit + ")"
 					}
 					u.RowFlex(spaceSM, 34,

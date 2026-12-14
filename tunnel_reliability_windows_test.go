@@ -123,8 +123,29 @@ func TestSetProcessDACLBlocksExternalTerminate(t *testing.T) {
 	if secErr != nil {
 		t.Fatalf("GetSecurityInfo failed: %v", secErr)
 	}
-	if got := actualSD.String(); !strings.Contains(got, "0x101000") || !strings.Contains(got, user.User.Sid.String()) {
-		t.Fatalf("expected restricted user ACE in process DACL, got %s", got)
+	// SDDL renders well-known accounts using aliases (e.g. LA on CI).
+	// Compare the SID and permissions together on the same binary ACE.
+	actualACL, _, err := actualSD.DACL()
+	if err != nil || actualACL == nil || actualACL.AceCount != 3 {
+		t.Fatalf("unexpected process DACL %s: %v", actualSD.String(), err)
+	}
+	foundUser := false
+	for i := uint16(0); i < actualACL.AceCount; i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(actualACL, uint32(i), &ace); err != nil {
+			t.Fatal(err)
+		}
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
+			t.Fatalf("unexpected ACE type %d", ace.Header.AceType)
+		}
+		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+		if sid.Equals(user.User.Sid) && ace.Mask == windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION {
+			foundUser = true
+		}
+	}
+	runtime.KeepAlive(actualSD)
+	if !foundUser {
+		t.Fatalf("expected restricted user ACE in process DACL, got %s", actualSD.String())
 	}
 
 	if !windows.GetCurrentProcessToken().IsElevated() {

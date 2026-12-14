@@ -124,28 +124,20 @@ func restoreLegacyDNS(ctx context.Context, snapshot string) error {
 
 const legacyDNSComplete = "NetBridge-NRPT-OK"
 
-func legacyDNSScript(normalized []string, previous, next string) string {
-	// Pass the script over stdin without .NET constructors so it works cleanly under
-	// PowerShell Constrained Language Mode and avoids Windows command-line length limits.
-	// Windows PowerShell -Command - silently drops an unterminated multiline
-	// statement at EOF. The blank line after the catch block is significant.
+func legacyDNSScript(previous, next string) string {
+	// Execute one fixed command. Only validated GUIDs travel through stdin
+	// as text, avoiding the interactive line parser and command-line limits.
+	// Emit the success marker directly, without autoloading utility cmdlets.
 	return fmt.Sprintf(`$ErrorActionPreference = 'Stop'
-try {
-    $ids = @('%s')
-    $existing = @(Get-DnsClientNrptRule -ErrorAction Stop)
-    foreach ($r in $existing) {
-        if (($ids -contains [string]$r.Name) -and $r.Comment -eq '%s' -and @($r.NameServers).Count -eq 1 -and [string]$r.NameServers[0] -eq '%s') {
-            $null = Set-DnsClientNrptRule -Name $r.Name -NameServers '%s' -ErrorAction Stop
-        }
+$ids = @($input)
+$existing = @(Get-DnsClientNrptRule -ErrorAction Stop)
+foreach ($r in $existing) {
+    if (($ids -contains [string]$r.Name) -and $r.Comment -eq '%s' -and @($r.NameServers).Count -eq 1 -and [string]$r.NameServers[0] -eq '%s') {
+        $null = Set-DnsClientNrptRule -Name $r.Name -NameServers '%s' -ErrorAction Stop
     }
-    Write-Output '%s'
-    exit 0
-} catch {
-    Write-Error $_ -ErrorAction Continue
-    exit 1
 }
-
-`, strings.Join(normalized, "','"), unlockerMarker, previous, next, legacyDNSComplete)
+'%s'
+`, unlockerMarker, previous, next, legacyDNSComplete)
 }
 
 func setLegacyResolvers(parentCtx context.Context, rules []string, previous, next string) error {
@@ -160,7 +152,7 @@ func setLegacyResolvers(parentCtx context.Context, rules []string, previous, nex
 		}
 		normalized[i] = guid.String()
 	}
-	code := legacyDNSScript(normalized, previous, next)
+	code := legacyDNSScript(previous, next)
 
 	if parentCtx == nil {
 		parentCtx = context.Background()
@@ -168,10 +160,10 @@ func setLegacyResolvers(parentCtx context.Context, rules []string, previous, nex
 	timeout := min(max(15*time.Second, time.Duration(len(normalized))*500*time.Millisecond), 30*time.Second)
 	ctx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
-	return runLegacyDNSScript(ctx, code)
+	return runLegacyDNSScript(ctx, code, normalized)
 }
 
-func runLegacyDNSScript(ctx context.Context, code string) error {
+func runLegacyDNSScript(ctx context.Context, code string, ids []string) error {
 	system, err := windows.GetSystemDirectory()
 	if err != nil {
 		return err
@@ -181,8 +173,8 @@ func runLegacyDNSScript(ctx context.Context, code string) error {
 		return err
 	}
 	cmd := exec.CommandContext(ctx, filepath.Join(system, "WindowsPowerShell", "v1.0", "powershell.exe"),
-		"-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "-")
-	cmd.Stdin = strings.NewReader(code)
+		"-NoLogo", "-NoProfile", "-NonInteractive", "-InputFormat", "Text", "-Command", code)
+	cmd.Stdin = strings.NewReader(strings.Join(ids, "\r\n") + "\r\n")
 	cmd.WaitDelay = 2 * time.Second
 	cmd.Dir = system
 	cmd.Env = env

@@ -11,10 +11,12 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha1" // RFC 6455 handshake, not a signature.
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
@@ -92,6 +94,8 @@ func TestManagedRelayLive(t *testing.T) {
 }
 
 func dialSOCKS5(ctx context.Context, proxyAddr, host string, port uint16) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "tcp4", proxyAddr)
 	if err != nil {
@@ -132,6 +136,8 @@ func dialSOCKS5(ctx context.Context, proxyAddr, host string, port uint16) (net.C
 		}
 	case 4:
 		_, err = io.ReadFull(conn, make([]byte, 18))
+	default:
+		err = fmt.Errorf("invalid SOCKS5 address type")
 	}
 	if err != nil {
 		conn.Close()
@@ -181,7 +187,7 @@ func TestManagedServicesAndChaosLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, filepath.Join(dir, singBox.file), "run", "-c", "stdin", "--disable-color")
 	cmd.Dir = dir
@@ -225,59 +231,38 @@ func TestManagedServicesAndChaosLive(t *testing.T) {
 		},
 	}
 
+	defer h1Client.CloseIdleConnections()
+	defer h2Client.CloseIdleConnections()
+
 	// 1. Egress IP confirmation through Hysteria 2 TCP (must equal VPS IP, never printed).
 	resp, err := h2Client.Get("https://api.ipify.org/")
 	if err != nil {
 		t.Fatalf("ipify through relay failed: %v", err)
 	}
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 128))
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 128))
 	resp.Body.Close()
-	if strings.TrimSpace(string(body)) != c.Access.Server.Server {
+	if readErr != nil || resp.StatusCode != http.StatusOK || resp.ProtoMajor != 2 || strings.TrimSpace(string(body)) != c.Access.Server.Server {
 		t.Fatalf("relay TCP egress did not match VPS IP (proto=%s status=%d)", resp.Proto, resp.StatusCode)
 	}
 	t.Logf("TCP egress verified == VPS IP (proto=%s)", resp.Proto)
 
 	// 2. HTTP/1.1 explicit verification.
 	r1, err := h1Client.Get("https://www.iana.org/")
-	if err != nil || r1.ProtoMajor != 1 || r1.StatusCode != 200 {
-		t.Fatalf("HTTP/1.1 check failed: err=%v resp=%v", err, r1)
+	if err != nil {
+		t.Fatalf("HTTP/1.1 check failed: %v", err)
 	}
-	_, _ = io.Copy(io.Discard, r1.Body)
+	_, readErr = io.Copy(io.Discard, io.LimitReader(r1.Body, 32<<10))
 	r1.Body.Close()
+	if readErr != nil || r1.ProtoMajor != 1 || r1.ProtoMinor != 1 || r1.StatusCode != http.StatusOK {
+		t.Fatalf("HTTP/1.1 check failed: status=%d proto=%s read=%v", r1.StatusCode, r1.Proto, readErr)
+	}
 	t.Logf("HTTP/1.1 verified: proto=%s status=%d", r1.Proto, r1.StatusCode)
 
-	// 3. Server ACL SSRF & SMTP rejection verification through live relay.
-	// Note: Hysteria 2 TCP streams use optimistic 0-RTT open, so sing-box's
-	// SOCKS5 inbound sends REP=0 before the server returns TCPResponse(reject);
-	// verify that reading from the stream fails immediately with 0 bytes (no banner/data).
-	for _, blocked := range []struct {
-		name string
-		host string
-		port uint16
-	}{
-		{"RFC1918 private", "10.0.0.1", 443},
-		{"VPS loopback SSH", "127.0.0.1", 22},
-		{"Public SMTP 25", "1.1.1.1", 25},
-		{"Public SMTP 587", "1.1.1.1", 587},
-	} {
-		bctx, bcancel := context.WithTimeout(ctx, 4*time.Second)
-		conn, berr := dialSOCKS5(bctx, proxyAddr, blocked.host, blocked.port)
-		bcancel()
-		if berr == nil {
-			_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
-			_, _ = conn.Write([]byte("HEAD / HTTP/1.0\r\n\r\n"))
-			buf := make([]byte, 64)
-			n, rerr := conn.Read(buf)
-			conn.Close()
-			if n > 0 {
-				t.Fatalf("SECURITY FAILURE: server ACL allowed %s (%s:%d), received %d bytes (%q)", blocked.name, blocked.host, blocked.port, n, string(buf[:n]))
-			}
-			berr = rerr
-		}
-		t.Logf("Server ACL blocked %s: %v", blocked.name, berr)
-	}
+	// 3. Connection failures do not identify which rule (if any) blocked
+	// traffic. Check generated policy offline in TestGeneratedRelayACL and
+	// deployed policy with install.py check_policy at provisioning time.
 
-	// 4. Real target services via live VPS relay (HTTP/2).
+	// 4. Real target services. Log negotiated protocols per service.
 	for _, svc := range []struct {
 		name string
 		url  string
@@ -302,8 +287,15 @@ func TestManagedServicesAndChaosLive(t *testing.T) {
 			t.Errorf("Service %s failed: %v", svc.name, err)
 			continue
 		}
-		n, _ := io.Copy(io.Discard, io.LimitReader(r.Body, 32<<10))
+		n, readErr := io.Copy(io.Discard, io.LimitReader(r.Body, 32<<10))
 		r.Body.Close()
+		want := http.StatusOK
+		if svc.name == "YouTube" {
+			want = http.StatusNoContent
+		}
+		if readErr != nil || r.StatusCode != want || (want == http.StatusOK && n == 0) {
+			t.Errorf("Service %s: expected HTTP %d, received %d, bytes=%d read=%v", svc.name, want, r.StatusCode, n, readErr)
+		}
 		t.Logf("Service %-14s: status=%d proto=%s bytes=%d elapsed=%dms", svc.name, r.StatusCode, r.Proto, n, time.Since(t0).Milliseconds())
 	}
 
@@ -325,12 +317,19 @@ func TestManagedServicesAndChaosLive(t *testing.T) {
 		tlsWS.Close()
 		t.Fatalf("Discord Gateway WSS write failed: %v", err)
 	}
-	statusLine, err := bufio.NewReader(tlsWS).ReadString('\n')
+	upgrade, err := http.ReadResponse(bufio.NewReader(io.LimitReader(tlsWS, 16<<10)), nil)
 	tlsWS.Close()
-	if err != nil || !strings.Contains(statusLine, "101") {
-		t.Fatalf("Discord Gateway WSS upgrade failed: %q err=%v", strings.TrimSpace(statusLine), err)
+	if err != nil {
+		t.Fatal("Discord Gateway invalid upgrade response")
 	}
-	t.Logf("Discord Gateway WSS verified: %s (%dms)", strings.TrimSpace(statusLine), time.Since(wsStart).Milliseconds())
+	upgrade.Body.Close()
+	accept := sha1.Sum([]byte(base64.StdEncoding.EncodeToString(keyBytes[:]) + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+	if upgrade.StatusCode != http.StatusSwitchingProtocols || !strings.EqualFold(upgrade.Header.Get("Upgrade"), "websocket") ||
+		!strings.EqualFold(upgrade.Header.Get("Connection"), "Upgrade") ||
+		upgrade.Header.Get("Sec-WebSocket-Accept") != base64.StdEncoding.EncodeToString(accept[:]) {
+		t.Fatalf("Discord Gateway WSS upgrade failed: HTTP %d", upgrade.StatusCode)
+	}
+	t.Logf("Discord Gateway WSS handshake verified (%dms)", time.Since(wsStart).Milliseconds())
 
 	// 6. UDP STUN latency & jitter (5 samples through live SOCKS5 UDP Associate).
 	control, err := net.DialTimeout("tcp4", proxyAddr, 3*time.Second)
@@ -340,10 +339,13 @@ func TestManagedServicesAndChaosLive(t *testing.T) {
 	defer control.Close()
 	_ = control.SetDeadline(time.Now().Add(15 * time.Second))
 	_, _ = control.Write([]byte{5, 1, 0})
-	_, _ = io.ReadFull(control, make([]byte, 2))
+	method := make([]byte, 2)
+	if _, err := io.ReadFull(control, method); err != nil || !bytes.Equal(method, []byte{5, 0}) {
+		t.Fatal("SOCKS negotiation failed")
+	}
 	_, _ = control.Write([]byte{5, 3, 0, 1, 0, 0, 0, 0, 0, 0})
 	assoc := make([]byte, 10)
-	if _, err := io.ReadFull(control, assoc); err != nil || assoc[1] != 0 {
+	if _, err := io.ReadFull(control, assoc); err != nil || !bytes.Equal(assoc[:4], []byte{5, 0, 0, 1}) {
 		t.Fatalf("SOCKS5 UDP associate failed: %v", err)
 	}
 	udpRelay := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(binary.BigEndian.Uint16(assoc[8:]))}
@@ -367,9 +369,10 @@ func TestManagedServicesAndChaosLive(t *testing.T) {
 		}
 		buf := make([]byte, 1024)
 		n, err := udpConn.Read(buf)
-		if err != nil || !bytes.Contains(buf[:n], tx[:]) {
+		if err != nil {
 			t.Fatalf("STUN sample %d read failed: %v", i, err)
 		}
+		assertSTUNEgress(t, buf[:n], tx, c.Access.Server.Server)
 		udpRtts = append(udpRtts, float64(time.Since(t0).Microseconds())/1000.0)
 	}
 	var jitterSum float64
@@ -380,7 +383,7 @@ func TestManagedServicesAndChaosLive(t *testing.T) {
 	t.Logf("UDP STUN (5 samples): min=%.1fms p50=%.1fms max=%.1fms jitter=%.1fms loss=0%%",
 		udpRtts[0], udpRtts[len(udpRtts)/2], udpRtts[len(udpRtts)-1], jitterSum/float64(len(udpRtts)-1))
 
-	// 7. 24-connection concurrent HTTPS stress test + 2 MB throughput download test.
+	// 7. 24 concurrent HTTPS requests (HTTP/2 may multiplex) + 2 MB throughput download test.
 	const workers = 24
 	var wg sync.WaitGroup
 	var okCount atomic.Int32
@@ -393,9 +396,9 @@ func TestManagedServicesAndChaosLive(t *testing.T) {
 			if err != nil {
 				return
 			}
-			_, _ = io.Copy(io.Discard, r.Body)
+			_, readErr := io.Copy(io.Discard, io.LimitReader(r.Body, 1))
 			r.Body.Close()
-			if r.StatusCode == 204 {
+			if readErr == nil && r.StatusCode == 204 {
 				okCount.Add(1)
 				latCh <- time.Since(t0).Milliseconds()
 			}
@@ -416,27 +419,38 @@ func TestManagedServicesAndChaosLive(t *testing.T) {
 
 	dlStart := time.Now()
 	dlResp, err := h2Client.Get("https://speed.cloudflare.com/__down?bytes=2000000")
-	if err == nil && dlResp.StatusCode == 200 {
-		dlBytes, _ := io.Copy(io.Discard, dlResp.Body)
-		dlResp.Body.Close()
-		dlSec := time.Since(dlStart).Seconds()
-		t.Logf("Throughput test: %d bytes in %.2fs = %.2f Mbps", dlBytes, dlSec, (float64(dlBytes)*8/1e6)/dlSec)
+	if err != nil {
+		t.Errorf("throughput test failed: %v", err)
 	} else {
-		if dlResp != nil {
-			dlResp.Body.Close()
+		dlBytes, readErr := io.Copy(io.Discard, io.LimitReader(dlResp.Body, 2_000_001))
+		dlResp.Body.Close()
+		if readErr != nil || dlResp.StatusCode != http.StatusOK || dlBytes != 2_000_000 {
+			t.Errorf("throughput test invalid: status=%d bytes=%d read=%v", dlResp.StatusCode, dlBytes, readErr)
+		} else {
+			dlSec := time.Since(dlStart).Seconds()
+			t.Logf("Throughput test: %d bytes in %.2fs = %.2f Mbps", dlBytes, dlSec, (float64(dlBytes)*8/1e6)/dlSec)
 		}
-		t.Logf("Throughput endpoint skipped/unavailable: err=%v", err)
 	}
 
-	// 8. Chaos & Security Rejection Tests (invalid TLS cert pin, wrong password, closed port).
-	badKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	// 8. Bracket negative probes with successful positive controls. Their
+	// generic errors cannot prove which stage rejected the connection.
+	if err := probeSelfHost(t.Context(), c, tools); err != nil {
+		t.Fatal("pre-chaos positive control failed")
+	}
+	badKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(999),
 		IPAddresses:  []net.IP{net.ParseIP(c.Access.Server.Server)},
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(time.Hour),
 	}
-	badDER, _ := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &badKey.PublicKey, badKey)
+	badDER, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &badKey.PublicKey, badKey)
+	if err != nil {
+		t.Fatal(err)
+	}
 	badCertPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: badDER}))
 
 	// 8a. Invalid TLS certificate pin must be rejected!
@@ -444,37 +458,67 @@ func TestManagedServicesAndChaosLive(t *testing.T) {
 	accBadCert := *c.Access
 	accBadCert.Server.Certificate = badCertPEM
 	cBadCert.Access = &accBadCert
-	pCtx1, pCancel1 := context.WithTimeout(context.Background(), 12*time.Second)
-	errBadCert := probeSelfHost(pCtx1, cBadCert, tools)
-	pCancel1()
-	if errBadCert == nil {
-		t.Fatal("SECURITY FAILURE: probeSelfHost accepted mismatched TLS certificate pin!")
+	expectFailure := func(t *testing.T, label string, bad config) {
+		t.Helper()
+		probeCtx, cancelProbe := context.WithTimeout(t.Context(), 12*time.Second)
+		defer cancelProbe()
+		if err := probeSelfHost(probeCtx, bad, tools); err == nil {
+			t.Errorf("%s unexpectedly connected", label)
+		} else if probeCtx.Err() != nil {
+			t.Errorf("%s timed out or cancelled; result inconclusive", label)
+		} else {
+			t.Logf("%s failed to connect within the time budget", label)
+		}
+		if err := probeSelfHost(t.Context(), c, tools); err != nil {
+			t.Fatalf("positive control after %s failed", label)
+		}
 	}
-	t.Logf("Chaos invalid TLS cert rejected cleanly: %v", errBadCert)
+	expectFailure(t, "invalid TLS pin", cBadCert)
 
-	// 8b. Wrong auth password must be rejected!
-	cBadPass := c
-	accBadPass := *c.Access
-	accBadPass.Server.Password = "owner:intentionally-wrong-password-1234567890"
-	cBadPass.Access = &accBadPass
-	pCtx2, pCancel2 := context.WithTimeout(context.Background(), 12*time.Second)
-	errBadPass := probeSelfHost(pCtx2, cBadPass, tools)
-	pCancel2()
-	if errBadPass == nil {
-		t.Fatal("SECURITY FAILURE: probeSelfHost accepted wrong password!")
-	}
-	t.Logf("Chaos wrong password rejected cleanly: %v", errBadPass)
+	// 8b. Use one invalid credential only for the opted-in managed relay.
+	t.Run("invalid-credential", func(t *testing.T) {
+		cBadPass := c
+		accBadPass := *c.Access
+		accBadPass.Server.Password = "owner:intentionally-wrong-password-1234567890"
+		cBadPass.Access = &accBadPass
+		expectFailure(t, "invalid password", cBadPass)
+	})
 
-	// 8c. Unreachable UDP port (blocked by UFW) must time out cleanly without hanging.
-	cBadPort := c
-	accBadPort := *c.Access
-	accBadPort.Server.Port = 59999
-	cBadPort.Access = &accBadPort
-	pCtx3, pCancel3 := context.WithTimeout(context.Background(), 10*time.Second)
-	errBadPort := probeSelfHost(pCtx3, cBadPort, tools)
-	pCancel3()
-	if errBadPort == nil {
-		t.Fatal("expected unreachable UDP/59999 port to fail")
+	// 8c. Use a cancelled context instead of assuming some other port on the
+	// live VPS is unused. This exercises cancellation, not firewall policy.
+	cancelled, stop := context.WithCancel(t.Context())
+	stop()
+	started := time.Now()
+	if err := probeSelfHost(cancelled, c, tools); err == nil || time.Since(started) > 5*time.Second {
+		t.Error("cancelled probe did not fail promptly")
 	}
-	t.Logf("Chaos unreachable/firewalled port failed cleanly: %v", errBadPort)
+}
+
+// Check installer-generated policies without sending test traffic to private
+// addresses or third-party SMTP ports. This does not inspect a live server.
+func TestGeneratedRelayACL(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "python", "-I", "-B", "-c",
+		"import json, runpy; make = runpy.run_path('server/selfhost/install.py')['make_config']; print(json.dumps(make('192.0.2.3',443,(),{})['acl']['rules']))")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("generate relay ACL with Python: %v", err)
+	}
+	var rules []struct{ Outbound, Match string }
+	if err = json.Unmarshal(out, &rules); err != nil {
+		t.Fatal(err)
+	}
+	if len(rules) != 6 || rules[0].Outbound != "public-v4" || rules[0].Match != `proto == "tcp" && dst.host == "127.0.0.1" && dst.port == 28054` ||
+		rules[1].Outbound != "reject" || rules[1].Match != "dst.port == 53" ||
+		rules[2].Outbound != "reject" || rules[2].Match != `proto == "tcp" && (dst.port == 25 || dst.port == 465 || dst.port == 587)` ||
+		rules[3].Outbound != "reject" || rules[4].Outbound != "public-v4" || rules[4].Match != `dst.ipv4 != ""` ||
+		rules[5].Outbound != "reject" || rules[5].Match != "true" {
+		t.Fatal("unexpected ACL precedence or action")
+	}
+	for _, cidr := range []string{"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "192.0.2.3/32", "::1/128"} {
+		if !slices.Contains(strings.Split(rules[3].Match, " || "), `cidr("`+cidr+`")`) {
+			t.Errorf("missing reserved/local ACL for %s", cidr)
+		}
+	}
 }

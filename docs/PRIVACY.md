@@ -7,12 +7,13 @@ This document accurately describes what data NetBridge handles, every network de
 - **No telemetry or analytics:** NetBridge contains no telemetry, analytics, usage tracking, advertising, or crash-reporting SDKs.
 - **No device identifiers:** NetBridge does not collect or transmit Windows machine GUIDs, hardware IDs, MAC addresses, or OS usernames to any third party.
 - **No update-check beacons:**
-  - The Windows desktop app does not phone home to check for updates.
+  - The Windows desktop app checks for updates only on request. Git contacts `https://github.com/xalanawer/net-bridge.git` and Git Credential Manager may authenticate to GitHub. GitHub receives the request IP, Git client metadata and authenticated account if applicable. NetBridge sends no routing profile, saved connection key or domain list to the update repository.
   - All Hysteria 2 server unit templates set `HYSTERIA_DISABLE_UPDATE_CHECK=1`, disabling Hysteria's default startup check to `api.hy2.io`.
 
 ## Complete Inventory of Network Connections
 
 ### Windows Client (`NetBridge.exe` & `netbridge-sing-box.exe`)
+0. **Application update (optional)** — Git HTTPS fetch of `windows-updates`. See [Updates](UPDATES.md) for local checkout and backup retention.
 1. **Runtime component downloads (user-initiated on first connect / setup):**
    - `https://github.com/SagerNet/sing-box/releases/download/v1.14.7/sing-box-1.14.7-windows-amd64.zip`
    - `https://www.wintun.net/builds/wintun-0.14.1.zip`
@@ -25,7 +26,7 @@ This document accurately describes what data NetBridge handles, every network de
 4. **Manual connectivity check, Tests tab, and Self-Hosted key probe:**
    - When importing or deploying a Self-Hosted key (`probeSelfHost`), NetBridge stages verified `netbridge-sing-box.exe` + `libcronet.dll` into an isolated temporary directory and sends `HEAD` probes through the relay to `https://www.gstatic.com/generate_204`, `https://example.com/`, or `https://example.net/` until one responds with HTTP 2xx/3xx.
    - When the user manually clicks **Run check** (`checkGlobal`), NetBridge resolves and checks `www.iana.org` (direct check) and `www.youtube.com/generate_204` or `chatgpt.com` if present in your routing rules (TUN check).
-   - When the user manually clicks **Run tests** on the **Tests** tab (`service_checks_windows.go`), NetBridge sends `HEAD` requests to 11 hardcoded endpoints (`gemini.google.com`, `chatgpt.com`, `claude.ai`, `grok.com`, `www.patreon.com`, `www.youtube.com`, `open.spotify.com`, `www.tiktok.com`, `copilot.microsoft.com`, `huggingface.co`, `discord.com`) to measure reachability and latency. Nothing is sent automatically unless you trigger the test.
+   - On **Tests → Run tests** (`desktop_tests_windows.go`), NetBridge sends `HEAD` to 11 endpoints (`gemini.google.com`, `chatgpt.com`, `claude.ai`, `grok.com`, `www.patreon.com`, `www.youtube.com`, `open.spotify.com`, `www.tiktok.com`, `copilot.microsoft.com`, `huggingface.co`, `discord.com`). It retries with `GET` on HTTP 405/501 and reads at most 4 KiB of the body. Responses in the 2xx or 3xx range indicate endpoint reachability only. Sign-in, regional access and full functionality are outside the test.
 
 ### Server Components (User's Linux VPS)
 1. **Self-Hosted installer (`install.py`, during install/reinstall only):**

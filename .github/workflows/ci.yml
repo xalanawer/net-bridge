@@ -89,7 +89,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - uses: actions/setup-python@8d9ed9ac5c53483de85588cdf95a591a75ab59f9 # v5.5.0
+      - uses: actions/setup-python@8d9ed9ac5c53483de85588cdf95a591a75ab9f55 # v5.5.0
         with:
           python-version: "3.12"
 
@@ -126,13 +126,22 @@ jobs:
         shell: pwsh
         run: |
           go vet ./...
+          if ($LASTEXITCODE) { throw 'Go vet failed' }
           go vet -tags netbridge_integration ./...
+          if ($LASTEXITCODE) { throw 'Integration vet failed' }
+
+      - uses: actions/setup-python@8d9ed9ac5c53483de85588cdf95a591a75ab9f55 # v5.5.0
+        with:
+          python-version: "3.12"
+
+      - name: Check generated relay policy and STUN parsing offline
+        run: go test -tags netbridge_integration -run '^(TestGeneratedRelayACL|TestSTUNResponseValidation)$' -count=1 .
 
       - name: Run Windows unit tests (with race detector)
         shell: pwsh
         run: |
           $env:CGO_ENABLED = '1'
-          go test -race -v -count=1 .
+          go test -race -v -count=1 . ./internal/...
 
       - name: Run govulncheck (Windows client)
         shell: pwsh
@@ -197,5 +206,7 @@ jobs:
           path: |
             dist/NetBridge-0.0.0-ci-windows-amd64.zip
             dist/NetBridge-0.0.0-ci-windows-amd64-setup.exe
+            dist/*.tar.gz
+            dist/sbom.cdx.json
             dist/SHA256SUMS.txt
           if-no-files-found: error

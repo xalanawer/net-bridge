@@ -63,6 +63,8 @@ flowchart TD
 
 ## Installation
 
+While the repository is private, use a verified local build from `dist` or [build from source](docs/BUILD.md) for the initial install. Version 0.2.2 has no public release yet.
+
 ### Portable ZIP (Windows)
 1. Download `NetBridge-<version>-windows-amd64.zip` and `SHA256SUMS.txt` from Releases.
 2. Verify the SHA-256 checksum (and optional GitHub SLSA Build Provenance via `gh attestation verify`):
@@ -100,16 +102,22 @@ An Inno Setup script is provided at [scripts/installer.iss](scripts/installer.is
   .\NetBridge.exe --version
   ```
 
+## Updating the application
+
+Starting with 0.2.2, select **Settings → Update application** or use the welcome screen. Install Git for Windows with Git Credential Manager. For private access, sign in with an account that can read this repository using `git credential-manager github login --browser`.
+
+NetBridge pulls the `windows-updates` branch into a temporary directory, verifies the Ed25519 signature and offers **Install and restart** for newer versions. Save edits and disconnect before installing. [Update and recovery instructions](docs/UPDATES.md).
+
 ## Building from Source
 
-Requires Go `1.27.4` (matching [go.mod](go.mod)) on Windows `x64`.
+Requires Go `1.27.5` (matching [go.mod](go.mod)) on Windows `x64`.
 
 ```powershell
 # Release Portable ZIP + Linux server tarballs + SHA256SUMS.txt into dist/
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.2.0 -BuildServer
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.2.2 -BuildServer
 
 # Debug build
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.2.0
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.2.2
 ```
 
 See [docs/BUILD.md](docs/BUILD.md) for Inno Setup installer compilation, cross-compiling Linux server binaries, and running tests.
@@ -121,7 +129,7 @@ See [docs/BUILD.md](docs/BUILD.md) for Inno Setup installer compilation, cross-c
 - **IPv6 in Self-Hosted mode:** The Self-Hosted Hysteria 2 relay uses IPv4 outbound (`public-v4`). For selected domains, `AAAA` queries return empty `NOERROR` and Telegram IPv6 CIDRs are rejected locally so clients fall back cleanly to tunneled IPv4.
 - **VPN / FakeIP conflicts:** Running another TUN/VPN client that also allocates `198.18.0.0/15` or modifies Windows routing tables simultaneously can cause routing conflicts. See [docs/FAQ.md](docs/FAQ.md).
 - **No automatic reconnect loop:** If the remote server becomes unreachable or drops the tunnel, the session reports an error and must be reconnected manually.
-- **No built-in auto-updater:** Updates are applied manually by replacing the executable or running a newer installer.
+- In-app updates run on request in writable local folders. Use an installer to update a machine-wide installation in Program Files.
 
 ## Privacy
 

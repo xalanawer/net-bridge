@@ -41,6 +41,7 @@ const (
 )
 
 type desktop struct {
+	update               appUpdateState
 	controller           *controller
 	profileOverride      string
 	app                  *anyui.App

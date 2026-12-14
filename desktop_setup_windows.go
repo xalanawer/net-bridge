@@ -131,6 +131,7 @@ func (d *desktop) drawWelcome(u *anyui.UI) {
 							d.messageIsErr = false
 						}
 					}
+					d.drawApplicationUpdate(u)
 				})
 			}, anyui.Padding(1))
 		}, func() {

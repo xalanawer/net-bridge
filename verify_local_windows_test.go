@@ -62,11 +62,15 @@ func TestGlobalTransportBeforeElevation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		check := exec.Command(binary, "check", "-c", "stdin")
+		checkCtx, cancelCheck := context.WithTimeout(t.Context(), 10*time.Second)
+		check := exec.CommandContext(checkCtx, binary, "check", "-c", "stdin")
 		check.Dir = toolsDirectory
 		check.Stdin = bytes.NewReader(settings)
-		if output, err := check.CombinedOutput(); err != nil {
-			t.Fatalf("TUN configuration (IPv6=%t): %v: %s", ipv6, err, output)
+		err = check.Run()
+		cancelCheck()
+		clear(settings)
+		if err != nil {
+			t.Fatalf("TUN configuration (IPv6=%t): %v", ipv6, err)
 		}
 	}
 
@@ -126,13 +130,11 @@ func TestGlobalTransportBeforeElevation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, "run", "-c", "stdin", "--disable-color")
 	cmd.Dir = toolsDirectory
 	cmd.Stdin = bytes.NewReader(settings)
-	var log bytes.Buffer
-	cmd.Stderr = &log
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NEW_CONSOLE}
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
@@ -145,7 +147,7 @@ func TestGlobalTransportBeforeElevation(t *testing.T) {
 	exits := make(chan error, 1)
 	exited := make(chan struct{})
 	go func() {
-		exits <- fmt.Errorf("sing-box exited: %v: %s", cmd.Wait(), log.String())
+		exits <- fmt.Errorf("sing-box exited: %v", cmd.Wait())
 		close(exits)
 		close(exited)
 	}()
@@ -242,15 +244,19 @@ func TestSelfHostedRelayLive(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		check := exec.Command(binary, "check", "-c", "stdin")
+		checkCtx, cancelCheck := context.WithTimeout(t.Context(), 10*time.Second)
+		check := exec.CommandContext(checkCtx, binary, "check", "-c", "stdin")
 		check.Dir = toolsDirectory
 		check.Stdin = bytes.NewReader(settings)
-		if output, err := check.CombinedOutput(); err != nil {
-			t.Fatalf("Self-Hosted TUN configuration (IPv6=%t): %v: %s", ipv6, err, output)
+		err = check.Run()
+		cancelCheck()
+		clear(settings)
+		if err != nil {
+			t.Fatalf("Self-Hosted TUN configuration (IPv6=%t): %v", ipv6, err)
 		}
 	}
-	if err := probeSelfHost(context.Background(), c, toolsDirectory); err != nil {
-		t.Fatal(err)
+	if err := probeSelfHost(t.Context(), c, toolsDirectory); err != nil {
+		t.Fatal("relay connection failed")
 	}
 	t.Log("guest key passed DNS and HTTPS over Hysteria 2")
 	checkUDPRelay(t, c, toolsDirectory, server.Server)
@@ -336,7 +342,7 @@ func checkUDPRelay(t *testing.T, c config, toolsDirectory, serverIP string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, filepath.Join(toolsDirectory, singBox.file), "run", "-c", "stdin", "--disable-color")
 	cmd.Dir = toolsDirectory
@@ -391,9 +397,41 @@ func checkUDPRelay(t *testing.T, c config, toolsDirectory, serverIP string) {
 	if err != nil {
 		t.Fatal("STUN through Hysteria 2: ", err)
 	}
-	pos := bytes.Index(reply[:n], transaction[:]) - 8
-	if pos < 0 || !bytes.Equal(reply[pos:pos+2], []byte{1, 1}) {
-		t.Fatal("expected a STUN binding response")
+	assertSTUNEgress(t, reply[:n], transaction, serverIP)
+	t.Log("Cloudflare STUN confirmed UDP egress from the VPS")
+}
+
+// Validate the SOCKS5 datagram, binding success, transaction and mapped address.
+// A transaction ID alone is also present in a STUN error response.
+func assertSTUNEgress(t *testing.T, reply []byte, transaction [12]byte, serverIP string) {
+	t.Helper()
+	if err := validateSTUNEgress(reply, transaction, serverIP); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func validateSTUNEgress(reply []byte, transaction [12]byte, serverIP string) error {
+	n := len(reply)
+	if n < 5 || !bytes.Equal(reply[:3], []byte{0, 0, 0}) {
+		return fmt.Errorf("invalid SOCKS5 UDP header")
+	}
+	var pos int
+	switch reply[3] {
+	case 1:
+		pos = 10
+	case 3:
+		pos = 7 + int(reply[4])
+	case 4:
+		pos = 22
+	default:
+		return fmt.Errorf("unexpected SOCKS5 UDP address type")
+	}
+	if pos+20 > n || binary.BigEndian.Uint16(reply[pos-2:]) != 3478 ||
+		binary.BigEndian.Uint16(reply[pos:]) != 0x0101 ||
+		int(binary.BigEndian.Uint16(reply[pos+2:])) != n-pos-20 ||
+		binary.BigEndian.Uint32(reply[pos+4:]) != 0x2112a442 ||
+		!bytes.Equal(reply[pos+8:pos+20], transaction[:]) {
+		return fmt.Errorf("expected a matching STUN binding success response")
 	}
 	for pos += 20; pos+4 <= n; {
 		kind := binary.BigEndian.Uint16(reply[pos:])
@@ -406,12 +444,35 @@ func checkUDPRelay(t *testing.T, c config, toolsDirectory, serverIP string) {
 			ip := binary.BigEndian.Uint32(reply[pos+4:]) ^ 0x2112a442
 			addr := net.IP(binary.BigEndian.AppendUint32(nil, ip)).String()
 			if addr != serverIP {
-				t.Fatal("UDP source is different from the VPS")
+				return fmt.Errorf("UDP source is different from the VPS")
 			}
-			t.Log("Cloudflare STUN confirmed UDP egress from the VPS")
-			return
+			return nil
 		}
 		pos += (length + 3) &^ 3
 	}
-	t.Fatal("no IPv4 XOR-MAPPED-ADDRESS in STUN response")
+	return fmt.Errorf("no IPv4 XOR-MAPPED-ADDRESS in STUN response")
+}
+
+func TestSTUNResponseValidation(t *testing.T) {
+	const address = "192.0.2.3"
+	tx := [12]byte{1, 2, 3}
+	packet := []byte{0, 0, 0, 1, 192, 0, 2, 1, 0x0d, 0x96, 1, 1, 0, 12, 0x21, 0x12, 0xa4, 0x42}
+	packet = append(packet, tx[:]...)
+	packet = append(packet, 0, 32, 0, 8, 0, 1, 1, 1)
+	packet = binary.BigEndian.AppendUint32(packet, 0xc0000203^0x2112a442)
+	if err := validateSTUNEgress(packet, tx, address); err != nil {
+		t.Fatal(err)
+	}
+	for n := range len(packet) {
+		if validateSTUNEgress(packet[:n], tx, address) == nil {
+			t.Fatalf("accepted truncated STUN packet of %d bytes", n)
+		}
+	}
+	for _, i := range []int{2, 3, 8, 10, 13, 14, 18, 31, 33, 35, 41} {
+		bad := slices.Clone(packet)
+		bad[i] ^= 1
+		if validateSTUNEgress(bad, tx, address) == nil {
+			t.Fatalf("accepted invalid STUN packet at byte %d", i)
+		}
+	}
 }

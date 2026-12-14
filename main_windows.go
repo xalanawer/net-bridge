@@ -40,6 +40,7 @@ func main() {
 
 func run() error {
 	showVersion := flag.Bool("version", false, "показать версию NetBridge")
+	afterUpdate := flag.Uint("after-update", 0, "дождаться выхода предыдущей версии")
 	profileFlag := flag.String("config", "", "путь к локальному JSON-профилю")
 	tunnelWorker := flag.String("tun-worker", "", "внутренний процесс TUN")
 	parentPID := flag.Uint("parent", 0, "идентификатор основного процесса")
@@ -53,6 +54,11 @@ func run() error {
 	if *showVersion {
 		printVersion()
 		return nil
+	}
+	if *afterUpdate != 0 {
+		if err := waitForUpdateParent(uint32(*afterUpdate)); err != nil {
+			return err
+		}
 	}
 	if *machineCleanup {
 		if !windows.GetCurrentProcessToken().IsElevated() {
@@ -142,6 +148,21 @@ func normalizePathForCompare(p string) string {
 		return ""
 	}
 	clean := filepath.Clean(p)
+	// A new extraction directory can have a missing suffix. GetLongPathName
+	// only expands short aliases in an existing path, so resolve its nearest
+	// existing ancestor first, preserving the uncreated components.
+	var tail []string
+	for {
+		if _, err := os.Lstat(clean); !os.IsNotExist(err) {
+			break
+		}
+		parent := filepath.Dir(clean)
+		if parent == clean {
+			break
+		}
+		tail = append(tail, filepath.Base(clean))
+		clean = parent
+	}
 	if resolved, err := filepath.EvalSymlinks(clean); err == nil && resolved != "" {
 		clean = filepath.Clean(resolved)
 	}
@@ -161,6 +182,9 @@ func normalizePathForCompare(p string) string {
 			}
 			buf = make([]uint16, int(n)+1)
 		}
+	}
+	for i := len(tail) - 1; i >= 0; i-- {
+		clean = filepath.Join(clean, tail[i])
 	}
 	return strings.ToLower(clean)
 }
@@ -203,7 +227,9 @@ func isUntrustedPortableDir(dir string) bool {
 		untrusted = append(untrusted, filepath.Join(home, "Downloads"), filepath.Join(home, "Desktop"))
 	}
 	for _, base := range untrusted {
-		if isSameOrSubdir(clean, normalizePathForCompare(base)) {
+		// Reject both the lexical and resolved paths, including junctions
+		// beneath an untrusted extraction directory.
+		if isSameOrSubdir(filepath.Clean(dir), filepath.Clean(base)) || isSameOrSubdir(clean, normalizePathForCompare(base)) {
 			return true
 		}
 	}

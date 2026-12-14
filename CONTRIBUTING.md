@@ -9,7 +9,7 @@ All contributors and participants are expected to follow the [Code of Conduct](C
 ## Development Setup
 
 ### Prerequisites
-- **Go:** Version specified in [go.mod](go.mod) (`go 1.27.4`).
+- **Go:** Version specified in [go.mod](go.mod) (`go 1.27.5`).
 - **Windows client development:** Windows 10/11 `x64`, PowerShell 5.1 or PowerShell 7.
 - **Server / Self-Hosted development:** Go + Python 3.10+ (Linux or Windows for unit tests; Linux `x86_64` with `systemd >= 247` for live VPS testing).
 

@@ -3,10 +3,10 @@
 ; binaries (sing-box and Wintun are downloaded on demand with SHA-256 verification).
 
 #ifndef AppVersion
-  #define AppVersion "0.2.1"
+  #define AppVersion "0.2.2"
 #endif
 #ifndef AppFileVersion
-  #define AppFileVersion "0.2.1.0"
+  #define AppFileVersion "0.2.2.0"
 #endif
 #ifndef DistDir
   #define DistDir "..\dist"
@@ -62,13 +62,13 @@ russian.RemoveUserDataPrompt=Удалить также сохранённые п
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "{#DistDir}\NetBridge.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\UpdateNetBridgeDomains.bat"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\client.example.json"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#AnyUIDir}\LICENSE"; DestDir: "{app}\licenses\anyui"; Flags: ignoreversion
-Source: "{#AnyUIDir}\NOTICE"; DestDir: "{app}\licenses\anyui"; Flags: ignoreversion
+Source: "{#DistDir}\NetBridge.exe"; DestDir: "{app}"; Flags: ignoreversion notimestamp
+Source: "..\UpdateNetBridgeDomains.bat"; DestDir: "{app}"; Flags: ignoreversion notimestamp
+Source: "..\client.example.json"; DestDir: "{app}"; Flags: ignoreversion notimestamp
+Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion notimestamp
+Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion notimestamp
+Source: "{#AnyUIDir}\LICENSE"; DestDir: "{app}\licenses\anyui"; Flags: ignoreversion notimestamp
+Source: "{#AnyUIDir}\NOTICE"; DestDir: "{app}\licenses\anyui"; Flags: ignoreversion notimestamp
 
 [Icons]
 Name: "{autoprograms}\NetBridge"; Filename: "{app}\NetBridge.exe"

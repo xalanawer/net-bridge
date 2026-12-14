@@ -67,6 +67,26 @@ func TestUntrustedPortableDirRejectsTempAndDownloadsSubdirs(t *testing.T) {
 	}
 }
 
+func TestPortableDirComparisonWithShortAliasAndMissingTail(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "Long name for temporary directory")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	p, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]uint16, 32768)
+	n, err := windows.GetShortPathName(p, &buf[0], uint32(len(buf)))
+	if err != nil || n == 0 || int(n) >= len(buf) {
+		t.Fatalf("GetShortPathName: %d, %v", n, err)
+	}
+	short := windows.UTF16ToString(buf[:n])
+	if got, want := normalizePathForCompare(filepath.Join(short, "not created", "bin")), filepath.Join(normalizePathForCompare(dir), "not created", "bin"); got != want {
+		t.Fatalf("inconsistent path normalization %q, want %q", got, want)
+	}
+}
+
 func TestSafeRemoveSubtreeAndQuarantine(t *testing.T) {
 	base := t.TempDir()
 	nested := filepath.Join(base, "sub", "deep")
