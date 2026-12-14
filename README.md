@@ -82,7 +82,7 @@ While the repository is private, use a verified local build from `dist` or [buil
 An Inno Setup script is provided at [scripts/installer.iss](scripts/installer.iss) for building a standard Windows installer/uninstaller (`NetBridge-<version>-windows-amd64-setup.exe`).
 
 ### Profile Locations
-- If `client.local.json` exists next to `NetBridge.exe`, NetBridge loads and saves that file (portable mode).
+- NetBridge uses `client.local.json` next to `NetBridge.exe` in a trusted local folder. Automatic profile selection excludes temporary folders, Desktop, Downloads and Public.
 - Otherwise, NetBridge stores its profile in `%LOCALAPPDATA%\NetBridge\client.json`.
 - Copy [client.example.json](client.example.json) if you want to start from a clean template.
 

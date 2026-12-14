@@ -31,6 +31,8 @@ try {
     $target = $targetLine.Line.Substring(9).Trim()
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $cycle = $failures = $consecutive = 0
+    $previousTunnel = $null
+    $disconnects = $reconnects = 0
     Write-Output $outputPath
     do {
         $cycle++
@@ -55,11 +57,16 @@ try {
         $ids = @($apps.Id)
         $logs = @(Get-ChildItem "$env:LOCALAPPDATA\NetBridge" -File -Filter '*.log' -ErrorAction SilentlyContinue)
         $tun = Get-NetAdapter -Name NetBridge -ErrorAction SilentlyContinue
+        $up = ($tun.Status -eq 'Up')
+        if ($previousTunnel -eq $true -and -not $up) { $disconnects++ }
+        if ($previousTunnel -eq $false -and $up -and $disconnects -gt 0) { $reconnects++ }
+        $previousTunnel = $up
         [pscustomobject]@{
             UTC=[datetime]::UtcNow.ToString('o'); Seconds=[int]$timer.Elapsed.TotalSeconds
             Cycle=$cycle; Errors=$failures; RelayOK=$ok; VPSandDNS=$healthy
             ServiceBytes=$svcBytes; DNSBytes=$dnsBytes
-            TunnelUp=($tun.Status -eq 'Up'); HTTPSCycleMs=$stats.Groups[1].Value; ProbeGoroutines=$stats.Groups[2].Value
+            TunnelUp=$up; Disconnects=$disconnects; Reconnects=$reconnects
+            HTTPSCycleMs=$stats.Groups[1].Value; ProbeGoroutines=$stats.Groups[2].Value
             UDPConfirmed=$result.Contains('STUN confirmed'); DNSms=$dns; ICMPDropPct=25*(4-$rtts.Count)
             JitterMs=($diffs | Measure-Object -Average).Average
             WorkingSet=($apps | Measure-Object WorkingSet64 -Sum).Sum

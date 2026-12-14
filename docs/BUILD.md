@@ -73,6 +73,8 @@ The CI and tag workflows scan tracked files for secrets and private artifacts. S
 
 ## Running Tests
 
+For the manual release matrix, recovery checks and long-running live tests, see [Release verification](VERIFICATION.md).
+
 ```powershell
 # Go formatting and module verification
 gofmt -l .

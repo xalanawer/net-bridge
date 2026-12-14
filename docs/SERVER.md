@@ -6,6 +6,8 @@ Russian deployment and Smart DNS guides are also maintained in [server/DEPLOYMEN
 
 ## Component Architecture
 
+This guide covers Full VPS installations. For Hysteria 2 with the loopback DNS service, use [Self-Hosted deployment](SELFHOST.md). The Windows update branch contains only the client. Deploy server changes separately after validating the Linux archives and service configurations.
+
 | Service | Default Listener | Role |
 | --- | --- | --- |
 | `netbridge-ingress.service` | `PUBLIC_IPV4:443/TCP` | HAProxy L4 TCP ingress. Enforces `/etc/netbridge-smartdns/client-cidrs` and splits TLS by SNI (`dns.example.com` → Caddy; all other allowed SNI → SmartDNS relay). |

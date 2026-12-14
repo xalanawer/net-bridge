@@ -1,4 +1,7 @@
 * text=auto
+LICENSE text eol=lf
+.gitattributes text eol=lf
+.gitignore text eol=lf
 
 *.go text eol=lf
 *.mod text eol=lf

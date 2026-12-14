@@ -4,6 +4,8 @@ NetBridge uses selective domain- and CIDR-based routing so that ordinary browsin
 
 ## Routing Precedence
 
+The application update check uses Git HTTPS from the Windows desktop. While a tunnel is active, existing system routes still apply to GitHub. Downloading an update leaves routing rules unchanged. Disconnect before installing it.
+
 1. **Domains outside both lists:** Resolved via the Windows physical network adapter's standard DNS (`network-dns`, `type: local`) and sent **directly** (`final: "direct"`).
 2. **Proxy list (`proxyDomains`):** Takes highest priority if a domain appears in both lists.
    - **Full VPS mode:** Assigned a local FakeIP (`198.18.0.0/15`, plus `2001:2::/48` when IPv6 is available). TCP goes over NaïveProxy (`vps-proxy`); UDP goes over Hysteria 2 (`vps-udp`) when enabled or is rejected if UDP is disabled. Non-`A`/`AAAA` DNS queries go to your encrypted VPS DoH server (`smart`) rather than ISP DNS.

@@ -57,6 +57,10 @@ These components are installed onto the user's Linux VPS (either automatically b
 
 ---
 
+### Optional Windows update tools
+
+The update button invokes a separately installed [Git for Windows](https://gitforwindows.org/) and its [Git Credential Manager](https://github.com/git-ecosystem/git-credential-manager) helper. NetBridge distributes neither tool. They run as the current Windows user. The built-in signature verifier uses the Go standard library.
+
 ## 4. Project Assets
 
 - `ui/utils/icon.ico` and `ui/utils/icon2.png`: Original project graphic assets created for NetBridge and distributed under the project's [LICENSE](LICENSE) (`GPL-3.0-or-later`).

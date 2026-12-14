@@ -37,6 +37,8 @@ When you deploy from NetBridge (**Get started → Configure your VPS**):
 
 ## Managing an Existing Installation
 
+Updating the desktop from GitHub does not redeploy the VPS. Manage server components separately. Check both units using `systemctl is-active netbridge-selfhost netbridge-selfhost-dns`. The relay requires the local DNS unit. The DNS unit can therefore be active without being enabled independently.
+
 - **Attach from another PC:** Run the Self-Hosted wizard against the same VPS and select **Connect to existing setup**.
 - **Reinstall / Upgrade services:** Confirm with `REINSTALL` (or `ПЕРЕУСТАНОВИТЬ`). Binaries and unit files are updated atomically with automatic rollback on failure while preserving existing certificates and owner/guest passwords.
 - **Rotate TLS Certificate:** Go to **Settings → Server configuration → Rotate TLS certificate on VPS** (`rotate-cert` action) to generate a fresh 5-year ECDSA P-256 certificate on the VPS and update your local profile (share the updated guest key afterward). NetBridge warns automatically when fewer than 90 days remain.

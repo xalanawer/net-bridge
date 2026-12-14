@@ -134,6 +134,15 @@ func TestDesktopFirstRunNavigation(t *testing.T) {
 	}
 	press("nav-routing", pageRouting)
 	press("nav-settings", pageSettings)
+	if !strings.Contains(strings.Join(h.FocusOrder(), " "), "update-application") {
+		t.Fatal("update check is not keyboard accessible")
+	}
+	d.update.candidate = &verifiedUpdate{version: "1.2.3"}
+	d.beginUpdate()
+	if d.update.busy || d.update.candidate == nil {
+		t.Fatal("update attempted to interrupt the active connection")
+	}
+	d.update = appUpdateState{}
 	press("settings-server", pageServer)
 	press("share", pageShare)
 	if d.shareKey != "" {
@@ -352,9 +361,9 @@ func TestDesktopRedesignKeyboardModalsI18NAndDPI(t *testing.T) {
 	d.preferences.Language = langRU
 	h.UI().SetStrings(anyuiStringsFor(langRU))
 
-	// DPI scaling resilience (100%, 125%, 150%, 200%)
+	// DPI scaling resilience (100%, 125%, 150%, 175%, 200%)
 	h.InjectKey(anyui.Key('1'), anyui.Modifiers{Ctrl: true})
-	for _, sc := range []float32{1.0, 1.25, 1.5, 2.0} {
+	for _, sc := range []float32{1.0, 1.25, 1.5, 1.75, 2.0} {
 		h.SetScale(sc)
 		settle()
 		img := h.CaptureImage()
