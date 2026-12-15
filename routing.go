@@ -9,8 +9,10 @@ import (
 	"net/url"
 )
 
+const connectivityCheckURL = "https://www.gstatic.com/generate_204"
+
 var proxyProbeURLs = []string{
-	"https://www.gstatic.com/generate_204",
+	connectivityCheckURL,
 	"https://example.com/",
 	"https://example.net/",
 }

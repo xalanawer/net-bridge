@@ -36,7 +36,7 @@ Its goal is selective routing: only domains and networks listed in your routing 
 ### Linux VPS (Self-Hosted)
 - Linux `x86_64` with `systemd >= 247` (Ubuntu 22.04+, Debian 11+, Rocky/AlmaLinux 9+, etc.).
 - `python3`, `openssl`, `ss`, `ip`, and root SSH access or passwordless `sudo` (`sudo -n`).
-- One open UDP port (default `443` or custom port such as `9443`) allowed in both host and cloud provider firewalls.
+- One open UDP port (default `9443` or custom port such as `443`) allowed in both host and cloud provider firewalls.
 
 ## Architecture
 
@@ -123,10 +123,10 @@ Requires Go `1.27.5` (matching [go.mod](../go.mod)) on Windows `x64`.
 
 ```powershell
 # Release Portable ZIP (with official wintun.dll) + Linux server tarballs + SHA256SUMS.txt into dist/
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.2.7 -BuildServer
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.2.8 -BuildServer
 
 # Debug build
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.2.7
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.2.8
 ```
 
 See [BUILD.md](BUILD.md) for Inno Setup installer compilation, cross-compiling Linux server binaries, and running tests.

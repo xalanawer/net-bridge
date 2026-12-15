@@ -5,10 +5,49 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
+	"strconv"
 )
 
 const selfHostDNSTag = "relay-dns"
+const selfHostSessionCount = 3
+
+// Each Hysteria outbound owns an independent QUIC session on its own UDP
+// socket. Some uplinks/NATs blackhole or throttle individual UDP 5-tuples,
+// so running multiple candidate sessions under URLTest avoids stalling every
+// multiplexed TCP stream behind a single degraded socket.
+func selfHostPaths(relay map[string]any) (outbounds, probes []map[string]any) {
+	type fields = map[string]any
+	outbounds = []fields{{"type": "direct", "tag": "direct"}}
+	tags := make([]string, 0, selfHostSessionCount)
+	for i := range selfHostSessionCount {
+		tag := selfHostOutboundTag + "-" + strconv.Itoa(i+1)
+		path := maps.Clone(relay)
+		path["tag"] = tag
+		// URLTest publishes results as a batch. Bound only authentication of
+		// parallel candidates so a silent socket cannot hold a healthy sibling
+		// behind the default 15 s handshake. Established streams are unaffected.
+		tls := maps.Clone(relay["tls"].(fields))
+		tls["handshake_timeout"] = "3s"
+		path["tls"] = tls
+		outbounds = append(outbounds, path)
+		tags = append(tags, tag)
+		// Diagnostic clients can bind a specific loopback source to measure
+		// each session. Static references also keep proven QUIC sessions open
+		// in sing-box 1.14's ReferenceManager while URLTest awaits siblings.
+		probes = append(probes, fields{
+			"inbound": "local-http", "network": "tcp",
+			"source_ip_cidr": "127.0.0." + strconv.Itoa(i+2) + "/32",
+			"action":         "route", "outbound": tag,
+		})
+	}
+	return append(outbounds, fields{
+		"type": "urltest", "tag": selfHostOutboundTag, "outbounds": tags,
+		"url": connectivityCheckURL, "interval": "90s", "tolerance": 30,
+		"interrupt_exist_connections": false,
+	}), probes
+}
 
 func (c config) selfHostedTunnelConfig(probePort int, ipv6 bool, antigravityPort int, cacheFile string) ([]byte, error) {
 	if c.Access == nil {
@@ -19,6 +58,20 @@ func (c config) selfHostedTunnelConfig(probePort int, ipv6 bool, antigravityPort
 		return nil, err
 	}
 	delete(relay, "network")
+	var (
+		outbounds []map[string]any
+		pathRules []map[string]any
+	)
+	if probePort != 0 {
+		// Setup/key probes test a single direct relay with a bounded QUIC
+		// handshake so verifyProxy can retry quickly on a fresh UDP socket.
+		tls := maps.Clone(relay["tls"].(map[string]any))
+		tls["handshake_timeout"] = "5s"
+		relay["tls"] = tls
+		outbounds = []map[string]any{{"type": "direct", "tag": "direct"}, relay}
+	} else {
+		outbounds, pathRules = selfHostPaths(relay)
+	}
 	dnsDomains, err := domainRules(c.DNSDomains)
 	if err != nil {
 		return nil, err
@@ -54,11 +107,14 @@ func (c config) selfHostedTunnelConfig(probePort int, ipv6 bool, antigravityPort
 	routeRules := []fields{
 		{"port": 53, "action": "hijack-dns"},
 		{"port": 853, "action": "reject", "no_drop": true},
-		udpRule(fields{"inbound": "local-socks"}),
-		{"inbound": []string{"local-http", "local-socks"}, "action": "route", "outbound": selfHostOutboundTag},
-		{"ip_cidr": lanBypassCIDRs, "action": "route", "outbound": "direct"},
-		{"port": []int{80, 443, 8080, 8443}, "action": "sniff", "sniffer": []string{"tls", "http", "quic"}, "timeout": "150ms"},
 	}
+	routeRules = append(routeRules, pathRules...)
+	routeRules = append(routeRules,
+		udpRule(fields{"inbound": "local-socks"}),
+		fields{"inbound": []string{"local-http", "local-socks"}, "action": "route", "outbound": selfHostOutboundTag},
+		fields{"ip_cidr": lanBypassCIDRs, "action": "route", "outbound": "direct"},
+		fields{"port": []int{80, 443, 8080, 8443}, "action": "sniff", "sniffer": []string{"tls", "http", "quic"}, "timeout": "150ms"},
+	)
 	if hasSelected {
 		dnsRules = append(dnsRules,
 			fields{"rule_set": []string{ruleSetSelected}, "query_type": "A", "action": "route", "server": "selected", "rewrite_ttl": 1},
@@ -121,7 +177,7 @@ func (c config) selfHostedTunnelConfig(probePort int, ipv6 bool, antigravityPort
 			{"type": "tcp", "tag": selfHostDNSTag, "server": "127.0.0.1", "server_port": selfHostDNSPort, "detour": selfHostOutboundTag},
 			{"type": "fakeip", "tag": "selected", "inet4_range": fakeIPv4},
 		}, dnsRules, ipv6, finalDNS),
-		"outbounds": []fields{{"type": "direct", "tag": "direct"}, relay},
+		"outbounds": outbounds,
 		"route":     routes,
 	}
 	if probePort == 0 && cacheFile != "" {

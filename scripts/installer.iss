@@ -3,10 +3,10 @@
 ; LICENSE-wintun.txt staged at build time (sing-box is downloaded on demand).
 
 #ifndef AppVersion
-  #define AppVersion "0.2.7"
+  #define AppVersion "0.2.8"
 #endif
 #ifndef AppFileVersion
-  #define AppFileVersion "0.2.7.0"
+  #define AppFileVersion "0.2.8.0"
 #endif
 #ifndef DistDir
   #define DistDir "..\dist"

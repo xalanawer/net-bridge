@@ -84,8 +84,13 @@ func TestSelfHostRoutesSelectedTCPAndDiscordUDP(t *testing.T) {
 	if err := json.Unmarshal(generated, &result); err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Outbounds) != 2 || result.Outbounds[1]["type"] != "hysteria2" ||
-		result.Outbounds[1]["network"] != nil || result.Route.Final != "direct" ||
+	if len(result.Outbounds) != selfHostSessionCount+2 ||
+		result.Outbounds[0]["type"] != "direct" ||
+		result.Outbounds[1]["type"] != "hysteria2" ||
+		result.Outbounds[1]["network"] != nil ||
+		result.Outbounds[selfHostSessionCount+1]["type"] != "urltest" ||
+		result.Outbounds[selfHostSessionCount+1]["tag"] != selfHostOutboundTag ||
+		result.Route.Final != "direct" ||
 		result.DNS.Final != networkDNSTag || len(result.DNS.Servers) != 3 ||
 		result.DNS.Servers[0]["detour"] != selfHostOutboundTag ||
 		result.DNS.Servers[2]["tag"] != networkDNSTag || result.DNS.Servers[2]["type"] != "local" ||

@@ -7,7 +7,7 @@ NetBridge includes an automated Self-Hosted deployment workflow (`server/selfhos
 - **OS / Architecture:** Linux `x86_64` with `systemd >= 247` (Ubuntu 22.04 LTS+, Ubuntu 24.04 LTS, Debian 11+, Debian 12+, Rocky/AlmaLinux 9+).
 - **Installed utilities:** `python3`, `openssl`, `ss` (`iproute2`), `ip` (`iproute2`), `systemctl`.
 - **SSH access:** `root` account or a non-root user with passwordless `sudo` (`sudo -n`). Both OpenSSH private key authentication and password / PAM `keyboard-interactive` authentication are supported.
-- **Firewall / Network:** One free public UDP port (default `443`, or any port `1..65535` such as `9443`). Remember to allow the chosen UDP port in your cloud provider's security group / firewall panel as well.
+- **Firewall / Network:** One free public UDP port (default `9443`, or any port `1..65535` such as `443`). Remember to allow the chosen UDP port in your cloud provider's security group / firewall panel as well.
 
 ## What the Installer Configures
 
@@ -32,7 +32,7 @@ When you deploy from NetBridge (**Get started → Configure your VPS**):
 7. **Firewall, Network Tuning & Log Limits:**
    - Automatically opens IPv4 `{port}/udp` in `ufw` (without overwriting existing rules or enabling `ufw` if inactive, tagged `NetBridge Self-Hosted <port>`) or the active interface zone in `firewalld` if active, and records ownership so uninstalling removes only rules NetBridge created (with `firewall-offline-cmd` fallback if `firewalld` is stopped).
    - With neither firewall manager active, the client displays a persistent warning banner with the UDP port to allow in the VPS firewall.
-   - Applies best-effort high-throughput network tuning in `/etc/sysctl.d/99-netbridge-udp.conf` (`16 MB` `rmem_max`/`wmem_max` & TCP max buffers, `1 MB` `rmem_default`/`wmem_default` for UDP/WebRTC sockets, `netdev_max_backlog=4096`, `fq` + `bbr` when supported by the kernel with live `tc qdisc replace`, `tcp_mtu_probing=1`, `tcp_slow_start_after_idle=0`, `tcp_fastopen=3`), configures Hysteria 2 high-throughput QUIC receive windows (`16 MB` stream / `32 MB` connection), enables `dnsproxy` optimistic parallel DoH caching (`--cache-optimistic --upstream-mode=parallel`), and caps `systemd-journald` disk usage (`200M` / `14day`) in `/etc/systemd/journald.conf.d/99-netbridge-limit.conf`. All managed sysctl and journald drop-ins are rolled back on failure and removed cleanly on uninstall without overwriting operator edits.
+   - Applies best-effort high-throughput network tuning in `/etc/sysctl.d/99-netbridge-udp.conf` (`16 MB` `rmem_max`/`wmem_max` & TCP max buffers, `1 MB` `rmem_default`/`wmem_default` for UDP/WebRTC sockets, `netdev_max_backlog=4096`, `fq` + `bbr` when supported by the kernel with live `tc qdisc replace`, `tcp_mtu_probing=1`, `tcp_slow_start_after_idle=0`, `tcp_fastopen=3`), configures Hysteria 2 high-throughput QUIC receive windows (`16 MB` stream / `32 MB` connection), enables `dnsproxy` optimistic caching with Cloudflare DoH as the primary resolver and Quad9 DoH as the fallback, and caps `systemd-journald` disk usage (`200M` / `14day`) in `/etc/systemd/journald.conf.d/99-netbridge-limit.conf`. All managed sysctl and journald drop-ins are rolled back on failure and removed cleanly on uninstall without overwriting operator edits.
 8. **End-to-End Verification:** NetBridge probes the live UDP relay from Windows using verified binaries staged in an isolated temporary directory before saving encrypted owner credentials via DPAPI.
 
 ## Managing an Existing Installation
@@ -53,3 +53,11 @@ Self-Hosted binds only:
 - `127.0.0.1:28054/TCP+UDP`
 
 It does not modify Nginx, Apache, Caddy, SSH, or TCP ports, and can run alongside existing websites or a legacy NetBridge VPS installation by selecting a free UDP port (for example, `9443`).
+
+## Multi-session QUIC resilience & DNS fallback
+
+Every Self-Hosted client session maintains 3 independent Hysteria 2 QUIC candidates (`urltest`, `3 s` TLS handshake budget, `90 s` periodic health checks, `interrupt_exist_connections: false`) against the configured VPS UDP port. If an ISP or NAT blackholes or throttles an individual UDP 5-tuple flow, `sing-box` automatically selects and keeps open a healthy session without dropping existing streams.
+
+For diagnostics, an HTTP proxy client bound to `127.0.0.2`, `127.0.0.3`, or `127.0.0.4` targets candidate 1, 2, or 3 directly, while normal `127.0.0.1` and TUN traffic uses automatic selection.
+
+On the VPS, `dnsproxy` resolves selected domains via Cloudflare DoH (`1.1.1.1`) as primary with Quad9 DoH (`dns10.quad9.net`) as fallback, avoiding parallel resolver races across divergent CDN PoPs.

@@ -266,6 +266,24 @@ func runSingBoxSession(ctx context.Context, c config, ipv6 bool, antigravityPort
 			}
 			flushWindowsDNS()
 			lastFlush = time.Now()
+			if c.Access != nil {
+				// A listening local port can precede URLTest's first selection.
+				// Exercise the aggregate route before advertising it as ready.
+				probeCtx, cancel := context.WithDeadline(ctx, deadline)
+				probeErr := verifyProxy(probeCtx, c)
+				cancel()
+				if ctx.Err() != nil {
+					return nil
+				}
+				select {
+				case <-exited:
+					return formatSingBoxExitError(waitErr, string(logTail.data[:logTail.used]), logTail.truncated)
+				default:
+				}
+				if probeErr != nil {
+					warnings = append(warnings, "Не удалось подтвердить доступ через VPS. Проверьте соединение.")
+				}
+			}
 			notifyReady(strings.Join(warnings, " "))
 			ready = true
 			ticker.Stop()

@@ -39,7 +39,7 @@ type setupForm struct {
 }
 
 func (d *desktop) resetSetup() {
-	d.setup = setupForm{user: "root", sshPort: "22", relayPort: "443"}
+	d.setup = setupForm{user: "root", sshPort: "22", relayPort: "9443"}
 	d.credScopeGen++
 }
 
@@ -660,7 +660,7 @@ func (d *desktop) drawHost(u *anyui.UI, page desktopPage, pending bool) {
 				}},
 				anyui.FlexItem{Weight: 1, Fn: func() {
 					u.Column(4, func() {
-						uiField(u, "relay-port", tr.HostRelayPort, "443", &s.relayPort,
+						uiField(u, "relay-port", tr.HostRelayPort, "9443", &s.relayPort,
 							anyui.Mono(), anyui.ReadOnly(page != pageHost || pending))
 					})
 				}},

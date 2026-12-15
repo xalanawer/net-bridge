@@ -24,11 +24,29 @@ import (
 	"github.com/miekg/dns"
 )
 
-func TestDoHRewritesOnlyAllowedNames(t *testing.T) {
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+// Windows reserves different ephemeral port ranges for TCP and UDP.
+// Hold both sockets before starting either half of the DNS fixture.
+func listenDNSPair(t *testing.T) (net.Listener, net.PacketConn) {
+	t.Helper()
+	var lastErr error
+	for range 16 {
+		packet, err := net.ListenPacket("udp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		listener, err := net.Listen("tcp4", packet.LocalAddr().String())
+		if err == nil {
+			return listener, packet
+		}
+		packet.Close()
+		lastErr = err
 	}
+	t.Fatalf("no shared TCP/UDP loopback port: %v", lastErr)
+	return nil, nil
+}
+
+func TestDoHRewritesOnlyAllowedNames(t *testing.T) {
+	listener, conn := listenDNSPair(t)
 	dnsBackend := dns.Server{Listener: listener, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, m *dns.Msg) {
 		r := new(dns.Msg).SetReply(m)
 		q := m.Question[0]
@@ -47,10 +65,6 @@ func TestDoHRewritesOnlyAllowedNames(t *testing.T) {
 	defer listener.Close()
 	// Exercise the TCP fallback deterministically instead of waiting for
 	// repeated localhost UDP timeouts (or hitting an unrelated UDP service).
-	conn, err := net.ListenPacket("udp4", listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
 	truncator := dns.Server{PacketConn: conn, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, m *dns.Msg) {
 		r := new(dns.Msg).SetReply(m)
 		r.Truncated = true

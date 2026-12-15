@@ -36,7 +36,7 @@
 ### Сервер Linux VPS (Self-Hosted)
 - Linux `x86_64` с `systemd >= 247` (Ubuntu 22.04+, Debian 11+, Rocky/AlmaLinux 9+ и совместимые дистрибутивы).
 - Утилиты `python3`, `openssl`, `ss`, `ip`, а также SSH-доступ под `root` или пользователем с беспарольным `sudo` (`sudo -n`).
-- Один открытый UDP-порт (по умолчанию `443` или иной, например `9443`) в локальном файрволе и в панели хостинга.
+- Один открытый UDP-порт (по умолчанию `9443` или иной, например `443`) в локальном файрволе и в панели хостинга.
 
 ## Архитектура
 
@@ -123,10 +123,10 @@ flowchart TD
 
 ```powershell
 # Сборка Release Portable ZIP (с официальным wintun.dll) + Linux-архивов сервера (.tar.gz) + SHA256SUMS.txt в каталог dist/
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.2.7 -BuildServer
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.2.8 -BuildServer
 
 # Отладочная сборка (Debug)
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.2.7
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.2.8
 ```
 
 Подробнее о сборке, Inno Setup и тестировании: [docs/BUILD.md](docs/BUILD.md).

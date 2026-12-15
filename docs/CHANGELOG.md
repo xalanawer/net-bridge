@@ -4,6 +4,13 @@ All notable changes to NetBridge are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.8] - 2026-12-15
+
+- Added universal 3-session Hysteria 2 QUIC path selection (`urltest`, `3 s` TLS handshake timeout, `90 s` periodic health checks, `interrupt_exist_connections: false`, plus startup proxy verification) for all Self-Hosted profiles so blackholed or degraded UDP 5-tuple flows never stall multiplexed TCP streams.
+- Changed the default Self-Hosted setup UDP port in the desktop wizard from `443` to `9443` to avoid ISP/DPI UDP/443 QUIC throttling and allow Hysteria 2 to run without `CAP_NET_BIND_SERVICE` out of the box.
+- Switched Self-Hosted VPS `dnsproxy` (`server/selfhost/netbridge-selfhost-dns.service`) from `--upstream-mode=parallel` to Cloudflare DoH (`1.1.1.1`) as primary with Quad9 DoH (`dns10.quad9.net`) as `--fallback`, eliminating parallel resolver races across divergent CDN PoPs.
+- Stabilized Windows loopback DNS tests in `server/smartdns/smartdns_test.go` by reserving a shared ephemeral TCP/UDP port pair.
+
 ## [0.2.7] - 2026-12-15
 
 - Upgraded Self-Hosted VPS provisioning (`server/selfhost/install.py`) to automatically apply high-throughput, low-latency kernel tuning (16 MB max / 1 MB default UDP buffers, `netdev_max_backlog=4096`, `fq` + `bbr` with live `tc qdisc replace` when supported, `tcp_mtu_probing=1`, `tcp_slow_start_after_idle=0`, `tcp_fastopen=3`, 16 MB TCP buffers), Hysteria 2 QUIC receive windows (`16 MB` stream / `32 MB` connection), `systemd-journald` log caps (`200M` / `14day`), and `dnsproxy` `--cache-optimistic --upstream-mode=parallel` (leaving `ufw` activation to the operator).

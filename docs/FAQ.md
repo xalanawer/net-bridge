@@ -40,14 +40,14 @@ NetBridge does not run an aggressive infinite reconnect loop. If the server drop
 `LoadCredential=` requires `systemd >= 247` (Ubuntu 22.04 LTS+, Debian 11+, Rocky/Alma 9+). Upgrade the VPS OS image to a supported distribution.
 
 ### Self-Hosted install succeeds over SSH, but the Windows probe fails
-The probe tests actual UDP connectivity to your chosen port (default `443`).
+The probe tests actual UDP connectivity to your chosen port (default `9443`).
 1. Ensure UDP on that port is allowed in your **cloud provider's web firewall / security group** (not only `ufw`/`firewalld` inside the VM).
 2. Confirm the server is listening:
    ```bash
    systemctl status netbridge-selfhost netbridge-selfhost-dns
    ss -lunp | grep hysteria
    ```
-3. Check whether your ISP throttles or blocks UDP/443; if so, try installing on an alternate UDP port such as `9443`.
+3. Check whether your ISP throttles or blocks your chosen UDP port (especially `UDP/443`); if so, try installing on an alternate high UDP port such as `9443` or `8443`.
 
 ### SSH login fails on a clean VPS with password authentication
 NetBridge supports both standard SSH `password` and PAM `keyboard-interactive` authentication. Ensure your VPS allows password or key login in `/etc/ssh/sshd_config`, and if using a non-root user, verify passwordless sudo works (`sudo -n true`).

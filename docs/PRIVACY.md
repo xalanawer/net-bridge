@@ -19,7 +19,7 @@ This document accurately describes what data NetBridge handles, every network de
    - `https://www.wintun.net/builds/wintun-0.14.1.zip` (only when no SHA-256-verified bundled `wintun.dll` is present next to `NetBridge.exe`; prebuilt release ZIP/installer packages bundle `wintun.dll` and do not contact `www.wintun.net`)
 2. **User-configured VPS connections:**
    - **Self-Hosted setup/management:** SSH (`TCP/22` or custom SSH port) to the IPv4 entered by the user (host-key SHA-256 pinned).
-   - **Self-Hosted tunnel:** Hysteria 2 (`UDP/443` or custom port) to the user's VPS.
+   - **Self-Hosted tunnel:** Hysteria 2 (`UDP/9443` by default, or custom port) to the user's VPS using 3 parallel QUIC candidate sessions (`urltest`). `sing-box` checks `https://www.gstatic.com/generate_204` through each candidate on startup, periodically during use (90 s interval), and on network interface changes. Startup also runs the proxy check listed below (`gstatic.com/generate_204`, fallback `example.com`/`example.net`). No destination history or profile data is included in the probes.
    - **Full VPS mode:** HTTPS/DoH + NaïveProxy CONNECT + SmartDNS SNI (`TCP/443`), optional Hysteria 2 (`UDP/443`, `UDP/8443`), and SSH route publishing (`ssh.exe` / `UpdateNetBridgeDomains.bat`) to the user's VPS.
 3. **Unlisted domains (direct traffic):**
    - Domains **not** in your `DNS & SNI` or `Proxy` lists are resolved by your Windows network adapter's standard DNS (`network-dns`, typically your ISP or router DNS) and connected directly. Your ISP/network sees DNS queries and connections for unlisted domains.
@@ -32,7 +32,7 @@ This document accurately describes what data NetBridge handles, every network de
 1. **Self-Hosted installer (`install.py`, during install/reinstall only):**
    - Downloads pinned `hysteria-linux-amd64` (`github.com/apernet/hysteria`) and `dnsproxy-linux-amd64` (`github.com/AdguardTeam/dnsproxy`).
 2. **Upstream DNS providers (`dnsproxy` on VPS):**
-   - Selected domain DNS queries forwarded to your VPS are resolved upstream via DNS-over-HTTPS to **Cloudflare (`https://1.1.1.1/dns-query`)** and **Quad9 (`https://dns10.quad9.net/dns-query`)**. Those third-party recursive resolvers receive DNS queries originating from your VPS IP (not your home IP).
+   - Self-Hosted resolves selected domains via **Cloudflare DoH (`https://1.1.1.1/dns-query`)** with **Quad9 DoH (`https://dns10.quad9.net/dns-query`)** as fallback. Both providers can receive bootstrap lookups. The resolvers see the VPS public address. Existing installations retain their previous resolver settings until the service is updated.
 3. **Certificate renewal (Full VPS mode only):**
    - Caddy contacts Let's Encrypt ACME servers periodically to renew the TLS certificate for your DoH hostname.
 
