@@ -39,7 +39,7 @@ func main() {
 	}
 }
 
-func run() error {
+func run() (result error) {
 	proxyGuard := flag.Bool("proxy-guard", false, "восстановить прокси при потере родительского процесса")
 	recoverProxy := flag.Bool("recover-proxy", false, "восстановить системный прокси после аварийного завершения")
 	publish := flag.Bool("publish-domains", false, "опубликовать правила Full VPS")
@@ -115,6 +115,13 @@ func run() error {
 		return err
 	}
 
+	if *afterUpdate != 0 && *updateAck {
+		defer func() {
+			if result != nil {
+				result = errors.Join(result, rollbackPendingUpdate())
+			}
+		}()
+	}
 	cache, err := os.UserCacheDir()
 	if err != nil {
 		return err
@@ -178,11 +185,7 @@ func run() error {
 			return err
 		}
 	}
-	err = runDesktop(a, profileOverride, *windowsStartup && !*freshClient)
-	if err != nil && *afterUpdate != 0 {
-		_ = rollbackPendingUpdate()
-	}
-	return err
+	return runDesktop(a, profileOverride, *windowsStartup && !*freshClient)
 }
 
 func normalizePathForCompare(p string) string {

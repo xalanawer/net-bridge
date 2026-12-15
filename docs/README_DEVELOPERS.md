@@ -104,7 +104,7 @@ flowchart TD
 
 ## Как обновить приложение
 
-Кнопка **Обновить приложение** доступна в **Настройках** и на экране первого запуска.
+Версия 0.2.1 доступна в [GitHub Releases](https://github.com/xalanawer/net-bridge/releases/tag/v0.2.1). Встроенное обновление использует отдельный подписанный канал, где версия может отличаться. Кнопка **Обновить приложение** доступна в **Настройках** и на экране первого запуска.
 
 - **Для публичного репозитория Git не требуется:** приложение само по встроенному HTTPS проверяет подпись `NetBridge.sig` (~95 байт) в ветке `windows-updates` и скачивает `NetBridge.zip` только при появлении новой версии.
 - **Пока репозиторий приватный:** если прямой HTTPS недоступен (`404`), клиент автоматически использует **Git for Windows** с Git Credential Manager (`git pull`). При необходимости один раз выполните `git credential-manager github login --browser`.
@@ -123,10 +123,10 @@ flowchart TD
 
 ```powershell
 # Сборка Release Portable ZIP (с официальным wintun.dll) + SHA256SUMS.txt в каталог dist/
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.2.0
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.2.1
 
 # Отладочная сборка (Debug)
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.2.0
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.2.1
 ```
 
 Подробнее о сборке, Inno Setup и тестировании: [docs/BUILD.md](docs/BUILD.md).

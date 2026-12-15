@@ -27,27 +27,28 @@ const (
 )
 
 type config struct {
-	Version              int            `json:"schemaVersion,omitempty"`
-	KeepSystemProxy      bool           `json:"keepSystemProxy,omitempty"`
-	LockLocalProxy       bool           `json:"lockLocalProxy,omitempty"`
-	StrictSelected       bool           `json:"strictSelected,omitempty"`
-	MTU                  int            `json:"mtu,omitempty"`
-	SniffTimeoutMS       int            `json:"sniffTimeoutMs,omitempty"`
-	ExtraSniffPorts      []int          `json:"extraSniffPorts,omitempty"`
-	AllowedTCPPorts      []int          `json:"allowedTcpPorts,omitempty"`
-	RouteProcesses       []string       `json:"routeProcesses,omitempty"`
-	RouteCIDRs           []string       `json:"routeCidrs,omitempty"`
-	UpMbps               int            `json:"upMbps,omitempty"`
-	DownMbps             int            `json:"downMbps,omitempty"`
-	BackupAccessID       string         `json:"backupAccessId,omitempty"`
-	BackupAccess         *managedAccess `json:"-"`
-	localSecret          string
-	fakePool4, fakePool6 string
-	Transport            string `json:"transport"`
-	HTTPSProxy           string `json:"httpsProxy"`
-	HTTPPort             int    `json:"httpPort"`
-	SOCKSPort            int    `json:"socksPort"`
-	DNSEnabled           bool   `json:"dnsEnabled"`
+	DisableDiscordProcess bool           `json:"disableDiscordProcess,omitempty"`
+	Version               int            `json:"schemaVersion,omitempty"`
+	KeepSystemProxy       bool           `json:"keepSystemProxy,omitempty"`
+	LockLocalProxy        bool           `json:"lockLocalProxy,omitempty"`
+	StrictSelected        bool           `json:"strictSelected,omitempty"`
+	MTU                   int            `json:"mtu,omitempty"`
+	SniffTimeoutMS        int            `json:"sniffTimeoutMs,omitempty"`
+	ExtraSniffPorts       []int          `json:"extraSniffPorts,omitempty"`
+	AllowedTCPPorts       []int          `json:"allowedTcpPorts,omitempty"`
+	RouteProcesses        []string       `json:"routeProcesses,omitempty"`
+	RouteCIDRs            []string       `json:"routeCidrs,omitempty"`
+	UpMbps                int            `json:"upMbps,omitempty"`
+	DownMbps              int            `json:"downMbps,omitempty"`
+	BackupAccessID        string         `json:"backupAccessId,omitempty"`
+	BackupAccess          *managedAccess `json:"-"`
+	localSecret           string
+	fakePool4, fakePool6  string
+	Transport             string `json:"transport"`
+	HTTPSProxy            string `json:"httpsProxy"`
+	HTTPPort              int    `json:"httpPort"`
+	SOCKSPort             int    `json:"socksPort"`
+	DNSEnabled            bool   `json:"dnsEnabled"`
 
 	DoH string `json:"doh"`
 

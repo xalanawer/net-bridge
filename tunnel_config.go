@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"net/url"
 	"regexp"
@@ -308,9 +309,6 @@ func (c config) tunnelConfigWithOptions(probePort int, ipv6 bool, antigravityPor
 		proxyTCP := fields{
 			"rule_set": []string{ruleSetProxy}, "network": "tcp", "action": "route", "outbound": "vps-proxy",
 		}
-		if len(c.AllowedTCPPorts) > 0 {
-			proxyTCP["port"] = c.AllowedTCPPorts
-		}
 		routeRules = append(routeRules, proxyTCP)
 	}
 	if hasDNS {
@@ -333,7 +331,7 @@ func (c config) tunnelConfigWithOptions(probePort int, ipv6 bool, antigravityPor
 			"action": "reject", "no_drop": true})
 	}
 	allSuffix := append(slices.Clone(proxyDomains), dnsSuffix...)
-	if udpOutbound != nil && hasDiscordDomainExactSuffix(dnsExact, allSuffix) {
+	if !c.DisableDiscordProcess && udpOutbound != nil && hasDiscordDomainExactSuffix(dnsExact, allSuffix) {
 		discordRoute := generalUDPTag
 		if discordOutbound != nil {
 			discordRoute = discordUDPTag
@@ -355,15 +353,10 @@ func (c config) tunnelConfigWithOptions(probePort int, ipv6 bool, antigravityPor
 	}
 	if hasProxy {
 		proxyTCP := fields{"rule_set": []string{ruleSetProxy}, "network": "tcp", "action": "route", "outbound": "vps-proxy"}
-		if len(c.AllowedTCPPorts) > 0 {
-			proxyTCP["port"] = c.AllowedTCPPorts
-		}
 		routeRules = append(routeRules,
 			udpRule(fields{"rule_set": []string{ruleSetProxy}}),
 			proxyTCP)
-		if len(c.AllowedTCPPorts) > 0 && c.StrictSelected {
-			routeRules = append(routeRules, fields{"rule_set": []string{ruleSetProxy}, "network": "tcp", "action": "reject", "no_drop": true})
-		}
+
 	}
 	if len(customProcesses) > 0 {
 		routeRules = append(routeRules,
@@ -410,6 +403,23 @@ func (c config) tunnelConfigWithOptions(probePort int, ipv6 bool, antigravityPor
 
 	inbounds := c.tunnelInbounds()
 	inbounds, routeRules = antigravityProxyRules(inbounds, routeRules, antigravityPort, antigravityHosts, "vps-proxy")
+	if len(c.AllowedTCPPorts) > 0 {
+		// An explicit Naive allowlist must not make a proxy destination fall
+		// through to direct. Apply it to both sides of sniff and local proxies.
+		limited := make([]fields, 0, len(routeRules))
+		for _, rule := range routeRules {
+			if rule["outbound"] != "vps-proxy" {
+				limited = append(limited, rule)
+				continue
+			}
+			deny := maps.Clone(rule)
+			delete(deny, "outbound")
+			deny["network"], deny["action"], deny["no_drop"] = "tcp", "reject", true
+			rule["network"], rule["port"] = "tcp", c.AllowedTCPPorts
+			limited = append(limited, rule, deny)
+		}
+		routeRules = limited
+	}
 	route := fields{
 		"auto_detect_interface":   true,
 		"final":                   "direct",
@@ -593,6 +603,27 @@ func (c config) sniffRule() map[string]any {
 	}
 	return map[string]any{"port": append([]int{80, 443, 8080, 8443}, c.ExtraSniffPorts...), "action": "sniff", "sniffer": []string{"tls", "http", "quic"}, "timeout": strconv.Itoa(ms) + "ms"}
 }
+func isPublicRoutePrefix(p netip.Prefix) bool {
+	if p.Bits() < 8 || !isPublicUnicastIP(p.Addr()) {
+		return false
+	}
+	blocks := reservedIPv4Blocks
+	if p.Addr().Is6() {
+		blocks = reservedIPv6Blocks
+	}
+	for _, block := range blocks {
+		if p.Overlaps(block) {
+			return false
+		}
+	}
+	for _, raw := range lanBypassCIDRs {
+		if p.Overlaps(netip.MustParsePrefix(raw)) {
+			return false
+		}
+	}
+	return true
+}
+
 func (c config) validatedCustomRoutes() (processes, cidrs []string, err error) {
 	if len(c.RouteProcesses) > 32 {
 		return nil, nil, errors.New("слишком много правил процессов")
@@ -631,7 +662,7 @@ func (c config) validatedCustomRoutes() (processes, cidrs []string, err error) {
 			pfx = netip.PrefixFrom(addr, addr.BitLen())
 		} else {
 			pfx = pfx.Masked()
-			if !isPublicUnicastIP(pfx.Addr()) || pfx.Bits() < 8 {
+			if !isPublicRoutePrefix(pfx) {
 				return nil, nil, errors.New("подсеть в правилах маршрутизации должна быть публичной (/8 и уже)")
 			}
 		}

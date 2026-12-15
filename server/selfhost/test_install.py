@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import base64
 import hashlib
 import io
 import json
@@ -369,12 +370,64 @@ class ExistingInstallationTest(unittest.TestCase):
             install.rollback_change()
         self.assertEqual(cert.read_bytes(), b"operator")
 
+    def timed_guest(self):
+        return install.revoke_friend({
+            **self.request, "action": "issue", "guest": "visitor", "expiresDays": 10,
+            "expiryWorker": base64.b64encode(Path(install.__file__).read_bytes()).decode(),
+        })
+
+    def test_expiry_runs_without_remote_admin_and_does_not_restart_twice(self):
+        self.create_installed()
+        with patch.object(install, "command") as run, patch.object(install, "wait_ready"):
+            run.return_value.returncode = 0
+            self.assertIn("expiresAt", self.timed_guest())
+            worker, unit, timer = install.expiry_files()
+            self.assertIn("__NETBRIDGE_REQUEST__", worker.read_text())
+            self.assertIn("--expire-guests", unit.read_text())
+            self.assertIn("OnCalendar=minutely", timer.read_text())
+            run.assert_any_call("systemctl", "enable", "--now", install.EXPIRY_TIMER)
+            run.reset_mock()
+            install.expire_local_guests()
+            run.assert_not_called()
+            meta = install.load_guests_meta()
+            meta["guest-visitor"]["expiresAt"] = "2001-01-01T00:00:00Z"
+            install.replace_private_json(self.root / "guests.json", meta)
+            install.expire_local_guests()
+            self.assertEqual(json.loads((self.root / "config.json").read_text())["auth"]["userpass"], self.accounts)
+            run.assert_any_call("systemctl", "restart", install.SERVICE)
+            run.reset_mock()
+            install.expire_local_guests()
+            run.assert_not_called()
+            install.remove_guest_expiry()
+            self.assertFalse(any(f.exists() for f in install.expiry_files()))
+
+    def test_expiry_rejects_unmanaged_timer_and_corrupted_metadata(self):
+        self.create_installed()
+        timer = install.expiry_files()[2]
+        timer.write_text("operator")
+        with self.assertRaises(RuntimeError):
+            self.timed_guest()
+        self.assertEqual(timer.read_text(), "operator")
+        self.assertFalse((self.root / "guests.json").exists())
+        install.replace_private_json(self.root / "guests.json", {"guest-visitor": {"expiresAt": "bad date"}})
+        with self.assertRaises(RuntimeError):
+            install.load_guests_meta()
+
+    def test_interrupted_account_transaction_restores_missing_metadata(self):
+        self.create_installed()
+        path = self.root / "guests.json"
+        install.replace_private_json(path, {"guest-x": {}})
+        install.begin_change(install.managed_endpoint(self.request), "accounts", [])
+        path.unlink()
+        install.rollback_change()
+        self.assertEqual(install.load_guests_meta(), {"guest-x": {}})
+
     def test_independent_guest_credentials(self):
         self.create_installed()
         def accounts():
             return json.loads((self.root / "config.json").read_text())["auth"]["userpass"]
         def guest(action, name):
-            return install.revoke_friend({**self.request, "action": action, "guest": name})
+            return install.revoke_friend({**self.request, "action": action, "guest": name, "expiresDays": 0})
         with patch.object(install, "command"), patch.object(install, "wait_ready"):
             result = guest("issue", "fred")
             self.assertEqual(result["friend"]["password"], "guest-fred:" + accounts()["guest-fred"])

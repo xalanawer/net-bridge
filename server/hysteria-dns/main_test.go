@@ -148,3 +148,20 @@ func TestCacheHitSurvivesFullPendingQueue(t *testing.T) {
 		t.Fatal(code)
 	}
 }
+
+func TestBoundedPublicAddresses(t *testing.T) {
+	var answers []dns.RR
+	for i := 200; i > 0; i-- {
+		rr := &dns.A{Hdr: dns.RR_Header{Name: "a.example.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: uint32(220 - i)}, A: net.IPv4(8, 8, 4, byte(i))}
+		answers = append(answers, rr, rr)
+	}
+	ips, ttl, valid := extractPublicAsFromChain("a.example.", answers)
+	if !valid || ttl != 20 || len(ips) != 4 || cap(ips) > maxCachedIPs {
+		t.Fatal(ips, ttl, valid)
+	}
+	for i, ip := range ips {
+		if !ip.Equal(net.IPv4(8, 8, 4, byte(i+1))) {
+			t.Fatal(ips)
+		}
+	}
+}

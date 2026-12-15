@@ -6,7 +6,7 @@
 
 Windows 10 / 11 (x64) · Собственный сервер · Открытый исходный код
 
-[Скачать NetBridge](https://github.com/xalanawer/net-bridge/releases) · [English](docs/README_EN.md)
+[Скачать NetBridge](https://github.com/xalanawer/net-bridge/releases/latest) · [Что нового в 0.2.1](docs/CHANGELOG.md) · [English](docs/README_EN.md)
 
 [Возможности](#главные-возможности) · [Отличия от VPN](#чем-netbridge-отличается-от-vpn-и-прокси) · [Начало работы](#как-начать-пользоваться) · [Документация](#документация)
 
@@ -83,7 +83,7 @@ flowchart LR
 
 Для подключения нужен совместимый сервер NetBridge или ключ доступа от его владельца.
 
-1. Откройте раздел [Releases](https://github.com/xalanawer/net-bridge/releases) и скачайте установщик `setup.exe` или портативный ZIP-архив для Windows x64.
+1. Откройте раздел [Releases](https://github.com/xalanawer/net-bridge/releases) и скачайте `NetBridge-0.2.1-win-x64-setup.exe` или `NetBridge-0.2.1-win-x64.zip`. Контрольные суммы обоих файлов есть в `SHA256SUMS.txt`.
 2. Установите приложение или распакуйте архив и запустите `NetBridge.exe`.
 3. Выберите способ подключения:
    - **У меня есть ключ** — вставьте ключ `netbridge://v1/…` или откройте файл `.netbridge`.
@@ -144,6 +144,8 @@ Self-Hosted автоматически устанавливает Hysteria 2 и 
 [Частые вопросы и решение проблем](docs/FAQ.md)
 
 ## Обновление приложения
+
+Для установки версии 0.2.1 используйте [GitHub Releases](https://github.com/xalanawer/net-bridge/releases/tag/v0.2.1). Встроенная проверка обращается к отдельной ветке `windows-updates`. Версия в ней может отличаться от последнего релиза.
 
 Откройте **Настройки → Обновить приложение**. Если доступна новая версия, отключите подключение и нажмите **Установить и перезапустить**. Предыдущие файлы сохраняются для восстановления.
 

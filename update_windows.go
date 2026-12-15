@@ -16,6 +16,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -428,6 +430,10 @@ func (s *updateStage) commit(start func(string) error) (err error) {
 	if err = validateLocalToolsDir(s.root); err != nil {
 		return err
 	}
+	markerPath := filepath.Join(s.root, pendingUpdateMarker)
+	if _, statErr := os.Lstat(markerPath); !errors.Is(statErr, os.ErrNotExist) {
+		return errUpdateRollback
+	}
 	backup, err := os.MkdirTemp(s.root, ".netbridge-backup-")
 	if err != nil {
 		return err
@@ -437,11 +443,13 @@ func (s *updateStage) commit(start func(string) error) (err error) {
 		replaced    bool
 	}
 	var changed []change
+	oldDigests := make(map[string]string)
+	installedDigests := make(map[string]string)
+	markerWritten := false
 	defer func() {
 		if err == nil {
 			return
 		}
-		_ = os.Remove(filepath.Join(s.root, pendingUpdateMarker))
 		var failures []error
 		for i := len(changed) - 1; i >= 0; i-- {
 			c := changed[i]
@@ -455,6 +463,9 @@ func (s *updateStage) commit(start func(string) error) (err error) {
 		if restore := errors.Join(failures...); restore != nil {
 			err = errors.Join(errUpdateRollback, err, restore)
 		} else {
+			if markerWritten {
+				_ = os.Remove(markerPath)
+			}
 			_ = os.RemoveAll(backup)
 		}
 	}()
@@ -476,11 +487,17 @@ func (s *updateStage) commit(start func(string) error) (err error) {
 		if err = validateLocalToolsDir(parent); err != nil {
 			return err
 		}
+		installedDigests[name] = fmt.Sprintf("%x", s.hashes[name])
 		c := change{target: target}
 		if _, statErr := os.Lstat(target); statErr == nil {
 			if regular, e := isRegularNonReparse(target); e != nil || !regular {
 				return update.ErrPackage
 			}
+			digest, e := fileDigestForRollback(target)
+			if e != nil {
+				return e
+			}
+			oldDigests[name] = digest
 			c.old = filepath.Join(backup, name)
 			if err = os.MkdirAll(filepath.Dir(c.old), 0700); err != nil {
 				return err
@@ -503,9 +520,16 @@ func (s *updateStage) commit(start func(string) error) (err error) {
 		ToVersion:   s.version,
 		Files:       s.files,
 	}
-	if rawMarker, mErr := json.Marshal(marker); mErr == nil {
-		_ = writeFileAtomicSafe(filepath.Join(s.root, pendingUpdateMarker), rawMarker, false)
+	marker.OldDigests = oldDigests
+	marker.NewDigests = installedDigests
+	rawMarker, err := json.Marshal(marker)
+	if err != nil {
+		return err
 	}
+	if err = writeFileAtomicSafe(markerPath, rawMarker, false); err != nil {
+		return err
+	}
+	markerWritten = true
 	return s.withVerifiedImage(s.exe, start)
 }
 
@@ -514,11 +538,32 @@ const (
 	maxRetainedBackups  = 2
 )
 
+var updateBackupName = regexp.MustCompile(`^\.netbridge-backup-[0-9]{1,10}$`)
+
+func fileDigestForRollback(path string) (string, error) {
+	if ok, err := isRegularNonReparse(path); err != nil || !ok {
+		return "", errUpdateRollback
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(f, (64<<20)+1))
+	if err != nil || n > 64<<20 {
+		return "", errUpdateRollback
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
 type pendingUpdateState struct {
-	BackupDir   string   `json:"backupDir"`
-	FromVersion string   `json:"fromVersion"`
-	ToVersion   string   `json:"toVersion"`
-	Files       []string `json:"files"`
+	OldDigests  map[string]string `json:"oldDigests"`
+	NewDigests  map[string]string `json:"newDigests"`
+	BackupDir   string            `json:"backupDir"`
+	FromVersion string            `json:"fromVersion"`
+	ToVersion   string            `json:"toVersion"`
+	Files       []string          `json:"files"`
 }
 
 // confirmRunningUpdate marks a newly updated client healthy after GUI/tray
@@ -532,23 +577,48 @@ func confirmRunningUpdate() {
 	if validateLocalToolsDir(root) != nil {
 		return
 	}
-	_ = os.Remove(filepath.Join(root, pendingUpdateMarker))
-	pruneUpdateBackups(root, maxRetainedBackups)
+	marker := filepath.Join(root, pendingUpdateMarker)
+	raw, err := readRegularFileSafe(marker, 64<<10)
+	if err != nil {
+		return
+	}
+	var state pendingUpdateState
+	if json.Unmarshal(raw, &state) != nil || state.ToVersion != appVersion || !updateBackupName.MatchString(state.BackupDir) {
+		return
+	}
+	backup := filepath.Join(root, state.BackupDir)
+	if validateLocalToolsDir(backup) != nil {
+		return
+	}
+	// Mark only a confirmed update for eventual pruning. Never garbage
+	// collect unrelated directories or backups from an incomplete rollback.
+	if len(state.OldDigests) > 0 {
+		if err := writeFileAtomicSafe(filepath.Join(backup, ".confirmed"), raw, false); err != nil {
+			return
+		}
+	}
+	if os.Remove(marker) == nil {
+		pruneUpdateBackups(root, maxRetainedBackups)
+	}
 }
 
-// rollbackPendingUpdate restores backed-up files if a newly updated process
-// fails before completing GUI initialization.
 func rollbackPendingUpdate() error {
 	exe, err := os.Executable()
-	if err != nil || exe == "" {
+	if err != nil {
 		return err
 	}
-	root := filepath.Dir(exe)
+	if windows.GetCurrentProcessToken().IsElevated() || !strings.EqualFold(filepath.Base(exe), "NetBridge.exe") {
+		return errUpdateRollback
+	}
+	return rollbackUpdateAt(filepath.Dir(exe), appVersion)
+}
+
+func rollbackUpdateAt(root, version string) error {
 	if err := validateLocalToolsDir(root); err != nil {
 		return err
 	}
-	markerPath := filepath.Join(root, pendingUpdateMarker)
-	raw, err := readRegularFileSafe(markerPath, 64<<10)
+	marker := filepath.Join(root, pendingUpdateMarker)
+	raw, err := readRegularFileSafe(marker, 64<<10)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -556,41 +626,64 @@ func rollbackPendingUpdate() error {
 		return err
 	}
 	var state pendingUpdateState
-	if err := json.Unmarshal(raw, &state); err != nil || state.BackupDir == "" || !strings.HasPrefix(state.BackupDir, ".netbridge-backup-") || !filepath.IsLocal(state.BackupDir) {
+	if json.Unmarshal(raw, &state) != nil || state.ToVersion != version || !updateBackupName.MatchString(state.BackupDir) ||
+		len(state.Files) == 0 || state.Files[len(state.Files)-1] != "NetBridge.exe" || state.OldDigests["NetBridge.exe"] == "" {
 		return errUpdateRollback
 	}
 	backup := filepath.Join(root, state.BackupDir)
-	if reparse, err := isReparsePoint(backup); err != nil || reparse {
-		return errUpdateRollback
-	}
-	var failures []error
+	seen := map[string]bool{}
 	for _, name := range state.Files {
-		if !filepath.IsLocal(name) {
-			continue
+		if !slices.Contains(update.Files, name) || seen[name] {
+			return errUpdateRollback
 		}
-		oldFile := filepath.Join(backup, name)
-		target := filepath.Join(root, name)
-		if _, statErr := os.Lstat(oldFile); errors.Is(statErr, os.ErrNotExist) {
-			continue
+		seen[name] = true
+		old, target := filepath.Join(backup, name), filepath.Join(root, name)
+		if validateLocalToolsDir(filepath.Dir(old)) != nil || validateLocalToolsDir(filepath.Dir(target)) != nil ||
+			verifyStagedBinary(target, state.NewDigests[name], false) != nil {
+			return errUpdateRollback
 		}
-		if strings.EqualFold(name, "NetBridge.exe") {
-			// On Windows the running EXE cannot be deleted directly, but can be
-			// renamed out of the way so the previous version takes its place.
-			failedPath := filepath.Join(root, ".netbridge-failed-"+state.ToVersion+".exe")
-			_ = os.Remove(failedPath)
-			if err := os.Rename(target, failedPath); err != nil {
-				failures = append(failures, err)
-				continue
-			}
-		} else {
-			_ = os.Remove(target)
-		}
-		if err := os.Rename(oldFile, target); err != nil {
-			failures = append(failures, err)
+		if hash, ok := state.OldDigests[name]; ok && verifyStagedBinary(old, hash, false) != nil {
+			return errUpdateRollback
 		}
 	}
-	_ = os.Remove(markerPath)
-	return errors.Join(failures...)
+	// Move each failed target aside on the same volume. Do not delete the
+	// running image or trust a path assembled from a marker version.
+	failed, err := os.MkdirTemp(root, ".netbridge-failed-")
+	if err != nil {
+		return err
+	}
+	var done []string
+	undo := func(cause error) error {
+		errs := []error{errUpdateRollback, cause}
+		for i := len(done) - 1; i >= 0; i-- {
+			name := done[i]
+			target := filepath.Join(root, name)
+			if state.OldDigests[name] != "" {
+				if e := os.Rename(target, filepath.Join(backup, name)); e != nil {
+					errs = append(errs, e)
+					continue
+				}
+			}
+			errs = append(errs, os.Rename(filepath.Join(failed, name), target))
+		}
+		return errors.Join(errs...)
+	}
+	for _, name := range state.Files {
+		target, temp := filepath.Join(root, name), filepath.Join(failed, name)
+		if err := os.MkdirAll(filepath.Dir(temp), 0700); err != nil {
+			return undo(err)
+		}
+		if err := os.Rename(target, temp); err != nil {
+			return undo(err)
+		}
+		if state.OldDigests[name] != "" {
+			if err := os.Rename(filepath.Join(backup, name), target); err != nil {
+				return undo(errors.Join(err, os.Rename(temp, target)))
+			}
+		}
+		done = append(done, name)
+	}
+	return os.Remove(marker)
 }
 
 func pruneUpdateBackups(root string, keep int) {
@@ -604,11 +697,16 @@ func pruneUpdateBackups(root string, keep int) {
 	}
 	var backups []item
 	for _, e := range entries {
-		if !e.IsDir() || !strings.HasPrefix(e.Name(), ".netbridge-backup-") {
+		if !e.IsDir() || !updateBackupName.MatchString(e.Name()) {
 			continue
 		}
 		p := filepath.Join(root, e.Name())
 		if reparse, err := isReparsePoint(p); err != nil || reparse {
+			continue
+		}
+		raw, readErr := readRegularFileSafe(filepath.Join(p, ".confirmed"), 64<<10)
+		var receipt pendingUpdateState
+		if readErr != nil || json.Unmarshal(raw, &receipt) != nil || receipt.BackupDir != e.Name() || receipt.OldDigests["NetBridge.exe"] == "" {
 			continue
 		}
 		info, err := e.Info()
@@ -622,7 +720,22 @@ func pruneUpdateBackups(root string, keep int) {
 	}
 	sort.Slice(backups, func(i, j int) bool { return backups[i].mod.After(backups[j].mod) })
 	for _, obsolete := range backups[keep:] {
-		_ = os.RemoveAll(obsolete.path)
+		// Remove only unchanged package files, preserving any other user data.
+		raw, err := readRegularFileSafe(filepath.Join(obsolete.path, ".confirmed"), 64<<10)
+		var state pendingUpdateState
+		if err != nil || json.Unmarshal(raw, &state) != nil || state.BackupDir != filepath.Base(obsolete.path) {
+			continue
+		}
+		for _, name := range update.Files {
+			p := filepath.Join(obsolete.path, name)
+			if hash := state.OldDigests[name]; hash != "" && validateLocalToolsDir(filepath.Dir(p)) == nil && verifyStagedBinary(p, hash, false) == nil {
+				_ = os.Remove(p)
+			}
+		}
+		_ = os.Remove(filepath.Join(obsolete.path, ".confirmed"))
+		_ = os.Remove(filepath.Join(obsolete.path, "licenses", "anyui"))
+		_ = os.Remove(filepath.Join(obsolete.path, "licenses"))
+		_ = os.Remove(obsolete.path)
 	}
 }
 

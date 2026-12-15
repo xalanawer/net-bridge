@@ -4,6 +4,24 @@ All notable changes to NetBridge are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1](https://github.com/xalanawer/net-bridge/releases/tag/v0.2.1) - 2026-12-15
+
+### Fixed
+
+- Manual checks use the current SOCKS5 credentials. Background checks report DNS, TCP and UDP separately and clear resolved failures. A response from a single website no longer determines tunnel health.
+- Self-Hosted profiles retain separate secondary VPS and custom routing choices. An explicit Full VPS TCP port allowlist rejects unsupported Naïve destinations before they can fall through to a direct route.
+- WinINet changes require successful recovery registration. Installer requests respect unsaved drafts. Update rollback checks the file list and both sets of file hashes before replacing files.
+- Full VPS verifies the publication attempt, configuration hashes and service states when reconnecting after an SSH interruption. Cleanup preserves administrator-created backups.
+- The Hysteria DNS cache retains up to four distinct public IPv4 addresses per result, including for large replies.
+
+### Added
+
+- Owners can list guests and revoke expired credentials. Issuing a timed key installs a systemd timer that checks expiration every minute. Revocation can interrupt active relay sessions. Bandwidth limits are enforced by the client.
+- The built-in Discord process rule can be disabled. Voice connections to numeric IP addresses may then use a direct route.
+- Regression tests cover guest expiration, publication receipts, update recovery, routing and concurrent FakeIP allocation.
+
+[Compare source changes](https://github.com/xalanawer/net-bridge/compare/v0.2.0...v0.2.1)
+
 ## [0.2.0] - 2026-12-15
 
 Reliability, security, routing accuracy, and playback stability release (`NetBridge-0.2.0-win-x64-setup.exe`, `NetBridge-0.2.0-win-x64.zip`, `sbom.cdx.json`, `SHA256SUMS.txt`).

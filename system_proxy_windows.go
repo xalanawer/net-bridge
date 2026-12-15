@@ -98,7 +98,9 @@ func suspendSystemProxy(work string) (func() error, error) {
 	if err := writeFileAtomicSafe(path, []byte(strconv.FormatUint(uint64(before), 10)), false); err != nil {
 		return nil, err
 	}
-	armProxyRecoveryRunOnce()
+	if err := armProxyRecoveryRunOnce(); err != nil {
+		return nil, errors.Join(errors.New("не удалось зарегистрировать восстановление прокси Windows"), err, restoreSystemProxy(work))
+	}
 	finish, err := startProxyGuard()
 	if err != nil {
 		return nil, errors.Join(err, restoreSystemProxy(work))
@@ -117,20 +119,20 @@ func suspendSystemProxy(work string) (func() error, error) {
 // armProxyRecoveryRunOnce registers a one-shot per-user recovery command in
 // HKCU\...\RunOnce so an ungraceful OS shutdown or simultaneous termination of
 // both NetBridge and its proxy guard still restores WinINet on next logon.
-func armProxyRecoveryRunOnce() {
+func armProxyRecoveryRunOnce() error {
 	exe, err := os.Executable()
-	if err != nil || exe == "" {
-		return
+	if err != nil {
+		return err
 	}
 	if err := validateLocalToolsDir(filepath.Dir(exe)); err != nil {
-		return
+		return err
 	}
 	key, _, err := registry.CreateKey(registry.CURRENT_USER, proxyRecoverRunOnce, registry.SET_VALUE)
 	if err != nil {
-		return
+		return err
 	}
 	defer key.Close()
-	_ = key.SetStringValue(proxyRecoverValueName, `"`+exe+`" --recover-proxy --quiet`)
+	return key.SetStringValue(proxyRecoverValueName, `"`+exe+`" --recover-proxy --quiet`)
 }
 
 func clearProxyRecoveryRunOnce() {

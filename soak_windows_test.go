@@ -88,6 +88,9 @@ func TestManagedRelayLive(t *testing.T) {
 	fmt.Printf("relay_ms=%d goroutines=%d\n", time.Since(start).Milliseconds(), runtime.NumGoroutine())
 	if c.UDPEnabled {
 		checkUDPRelay(t, c, dir, c.Access.Server.Server)
+		c.LockLocalProxy = true
+		c.localSecret = newAccessID()
+		checkUDPRelay(t, c, dir, c.Access.Server.Server)
 	} else {
 		t.Log("UDP disabled in current profile")
 	}

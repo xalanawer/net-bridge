@@ -278,11 +278,15 @@ func runSelfHostCommand(ctx context.Context, request selfHostRequest, action, ce
 			paramMap["maxDownMbps"] = request.GuestMaxDownMbps
 		}
 	}
-	params, err := json.Marshal(paramMap)
+	installer, err := selfHostFiles.ReadFile("server/selfhost/install.py")
 	if err != nil {
 		return nil, err
 	}
-	installer, err := selfHostFiles.ReadFile("server/selfhost/install.py")
+	// Keep the scheduled worker independent of credentials and SSH input.
+	if action == "issue" && request.GuestExpiresDays > 0 {
+		paramMap["expiryWorker"] = base64.StdEncoding.EncodeToString(installer)
+	}
+	params, err := json.Marshal(paramMap)
 	if err != nil {
 		return nil, err
 	}
@@ -323,6 +327,9 @@ func readSelfHostProfiles(request selfHostRequest, response []byte) (profiles se
 	prefix := "friend:"
 	if request.GuestAction == "issue" && guestNamePattern.MatchString(request.Guest) {
 		prefix = "guest-" + request.Guest + ":"
+		if request.GuestExpiresDays > 0 && profiles.ExpiresAt == "" {
+			return profiles, errors.New("VPS не подтвердил срок гостевого ключа")
+		}
 	}
 	if profiles.Owner.Server != ip || profiles.Friend.Server != ip ||
 		profiles.Owner.Port != request.RelayPort || profiles.Friend.Port != request.RelayPort ||

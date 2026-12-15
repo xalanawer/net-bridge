@@ -24,8 +24,11 @@ type storedAccess struct {
 }
 
 type keyPreferences struct {
-	UDPEnabled   bool `json:"udpEnabled"`
-	HTTP3Enabled bool `json:"http3Enabled"`
+	RouteProcesses []string `json:"routeProcesses,omitempty"`
+	RouteCIDRs     []string `json:"routeCidrs,omitempty"`
+	BackupAccessID string   `json:"backupAccessId,omitempty"`
+	UDPEnabled     bool     `json:"udpEnabled"`
+	HTTP3Enabled   bool     `json:"http3Enabled"`
 }
 
 var accessIDPattern = regexp.MustCompile(`^[a-f0-9]{32}$`)

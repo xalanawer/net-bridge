@@ -104,7 +104,7 @@ An Inno Setup script is provided at [scripts/installer.iss](../scripts/installer
 
 ## Updating the application
 
-Select **Settings → Update application** or use the welcome screen.
+Download [v0.2.1 from GitHub Releases](https://github.com/xalanawer/net-bridge/releases/tag/v0.2.1). The in-app updater reads a separate signed channel that may lag behind Releases. To check that channel, select **Settings → Update application** or use the welcome screen.
 
 - **Public repository (no Git required):** NetBridge checks the signed `NetBridge.sig` (~95 bytes) over built-in HTTPS from the `windows-updates` branch and downloads `NetBridge.zip` only when a newer version is available.
 - **Private repository fallback:** If direct HTTPS returns `404`, NetBridge automatically falls back to **Git for Windows** with Git Credential Manager (`git credential-manager github login --browser`).
@@ -123,10 +123,10 @@ Requires Go `1.27.5` (matching [go.mod](../go.mod)) on Windows `x64`.
 
 ```powershell
 # Release Portable ZIP (with official wintun.dll) + SHA256SUMS.txt into dist/
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.2.0
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.2.1
 
 # Debug build
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.2.0
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.2.1
 ```
 
 See [BUILD.md](BUILD.md) for Inno Setup installer compilation, cross-compiling Linux server binaries, and running tests.

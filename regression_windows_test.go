@@ -16,7 +16,7 @@ import (
 func TestFakeGenerationAndPortLimits(t *testing.T) {
 	dir := t.TempDir()
 	var v4, v6 []netip.Prefix
-	for range 4 {
+	for range fakeIPGenerations {
 		c := config{}
 		if err := c.nextFakePool(dir, false); err != nil {
 			t.Fatal(err)
@@ -180,5 +180,147 @@ func TestExactMigrationAndFutureVersion(t *testing.T) {
 	}
 	if _, err := decodeProfile([]byte("{\"schemaVersion\":2}"), base); err == nil {
 		t.Fatal("future schema silently rewritten")
+	}
+}
+
+func TestBackupConsentIsPerProfile(t *testing.T) {
+	first, second, third := newAccessID(), newAccessID(), newAccessID()
+	c := config{AccessID: first, BackupAccessID: third, BackupAccess: &managedAccess{}, Profiles: []keyProfileMeta{{ID: third}}}
+	saved := storedAccess{Connection: sampleAccess(t)}
+	c.RouteCIDRs = []string{"8.8.8.8"}
+	c.RouteProcesses = []string{"test.exe"}
+	n := configWithSavedKey(c, second, saved)
+	if len(n.RouteProcesses)+len(n.RouteCIDRs) != 0 {
+		t.Fatal("custom routes inherited")
+	}
+	if n.BackupAccessID != "" || n.BackupAccess != nil {
+		t.Fatal("unapproved server inherited")
+	}
+	saved.Preferences = &keyPreferences{BackupAccessID: third}
+	if configWithSavedKey(c, second, saved).BackupAccessID != third {
+		t.Fatal("saved backup preference lost")
+	}
+	c.Profiles = nil
+	if configWithSavedKey(c, second, saved).BackupAccessID != "" {
+		t.Fatal("deleted backup restored")
+	}
+}
+func TestPolicyReceiptAndHashInputs(t *testing.T) {
+	c := config{DoHIP: "93.184.216.34", DNSDomains: "example.net", UDPEnabled: true}
+	var cache policyHashCache
+	before := cache.current(c)
+	if before == "" {
+		t.Fatal("missing hash")
+	}
+	for _, bad := range []string{"", "0", "1 extra", "-1", "bad"} {
+		if _, ok := parseAppliedMarker("NB-APPLIED "+before+" "+bad, before); ok {
+			t.Fatal(bad)
+		}
+	}
+	if v, ok := parseAppliedMarker("NB-APPLIED "+before+" 23", before); !ok || v != 23 {
+		t.Fatal(v, ok)
+	}
+	c.ProxyDomains = "example.org"
+	if cache.current(c) == before || cache.current(c) != c.fullVPSPolicyHash() {
+		t.Fatal("stale policy hash")
+	}
+	c.UDPEnabled = false
+	if cache.current(c) != c.fullVPSPolicyHash() {
+		t.Fatal("cached UDP policy")
+	}
+}
+func TestProxyPortAllowlistHasNoDirectFallback(t *testing.T) {
+	c := config{DoH: "https://dns.example.com/dns-query", DoHIP: "93.184.216.34", HTTPSProxy: "https://user:pass@dns.example.com:443", HTTPPort: 8080, SOCKSPort: 1080, ProxyDomains: "example.org", AllowedTCPPorts: []int{443}, RouteProcesses: []string{"test.exe"}, RouteCIDRs: []string{"8.8.8.8"}}
+	raw, err := c.tunnelConfig(0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Route struct{ Rules []map[string]any }
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for i, r := range cfg.Route.Rules {
+		if r["outbound"] != "vps-proxy" {
+			continue
+		}
+		seen++
+		if r["port"] == nil || i+1 >= len(cfg.Route.Rules) || cfg.Route.Rules[i+1]["action"] != "reject" {
+			t.Fatal(r)
+		}
+	}
+	if seen < 5 {
+		t.Fatal(seen)
+	}
+	for _, prefix := range []string{"198.0.0.0/8", "172.0.0.0/8", "2001::/16"} {
+		c.RouteCIDRs = []string{prefix}
+		if _, _, err := c.validatedCustomRoutes(); err == nil {
+			t.Fatal(prefix)
+		}
+	}
+}
+
+func TestDiscordRuleCanBeDisabled(t *testing.T) {
+	c := configWithAccess(config{HTTPPort: 8080, SOCKSPort: 1080}, sampleAccess(t))
+	c.DisableDiscordProcess = true
+	raw, err := c.tunnelConfig(0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "Discord.exe") || !strings.Contains(string(raw), "discord.com") {
+		t.Fatal("incorrect Discord routing")
+	}
+}
+
+func TestGuestListSummaryValidation(t *testing.T) {
+	summary, err := parseGuestSummary([]byte("welcome\n" + installerJSONBegin + "\n" +
+		"{\"guests\":[{\"guest\":\"user-1\",\"expiresAt\":\"2026-12-10T18:35:00+03:00\",\"password\":\"hidden\"},{\"guest\":\"indefinite\"}]}" +
+		"\n" + installerJSONEnd + "\n"))
+	if err != nil || summary != "user-1   ·   2026-12-10 15:35 UTC\nindefinite   ·   ∞" {
+		t.Fatal(summary, err)
+	}
+	if empty, err := parseGuestSummary([]byte("{\"guests\":[]}")); err != nil || empty != "—" {
+		t.Fatal(empty, err)
+	}
+	for _, bad := range []string{"{}", "{\"guests\":null}", "{\"guests\":[{\"guest\":\"x\\ny\"}]}",
+		"{\"guests\":[{\"guest\":\"guest\",\"expiresAt\":\"never\"}]}",
+		"{\"guests\":[" + strings.Repeat("{\"guest\":\"g\"},", 64) + "{\"guest\":\"extra\"}]}"} {
+		if _, err := parseGuestSummary([]byte(bad)); err == nil {
+			t.Fatal("accepted malformed guest list")
+		}
+	}
+}
+
+func TestHealthReportsOnlyCurrentProbeFailures(t *testing.T) {
+	h := connectionHealth{Adapter: healthOK, DNS: healthOK, TCP: healthOK, VPS: healthOK, UDP: healthDegraded}
+	a := controller{state: dashboard{Phase: "ready", HealthWarning: "startup"}}
+	a.setCheckResultLocked("temporary failure", msgKindWarning, h)
+	for range 2 {
+		s := a.status()
+		if !s.Issue || s.HealthWarning != "startup "+udpRelayUnavailable {
+			t.Fatal(s.HealthWarning)
+		}
+	}
+	a.state.Health.UDP = healthOK
+	if got := a.status().HealthWarning; got != "startup" {
+		t.Fatal(got)
+	}
+	a.state.HealthWarning = ""
+	if a.status().Issue {
+		t.Fatal("stale UDP warning after recovery")
+	}
+	a.setCheckResultLocked("site returned HTTP 403", msgKindWarning, a.state.Health)
+	if a.status().Issue || a.status().MessageKind != msgKindWarning {
+		t.Fatal("site result should remain visible without flagging the tunnel")
+	}
+	a.setCheckResultLocked("direct HTTPS failed", msgKindError, a.state.Health)
+	if a.status().HealthWarning != "direct HTTPS failed" {
+		t.Fatal("manual-only failure lost")
+	}
+	a.setCheckResultLocked("success", msgKindSuccess, a.state.Health)
+	if a.status().Issue {
+		t.Fatal("stale manual error")
 	}
 }

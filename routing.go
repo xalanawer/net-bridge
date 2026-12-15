@@ -99,6 +99,8 @@ func verifyUDPRelay(ctx context.Context, c config) error {
 		return err
 	}
 	defer control.Close()
+	stopControl := context.AfterFunc(probeCtx, func() { _ = control.Close() })
+	defer stopControl()
 	deadline, ok := probeCtx.Deadline()
 	if !ok {
 		deadline = time.Now().Add(4 * time.Second)
@@ -128,7 +130,7 @@ func verifyUDPRelay(ctx context.Context, c config) error {
 			return err
 		}
 		authReply := make([]byte, 2)
-		if _, err := io.ReadFull(control, authReply); err != nil || authReply[1] != 0 {
+		if _, err := io.ReadFull(control, authReply); err != nil || authReply[0] != 1 || authReply[1] != 0 {
 			return errors.New("ошибка авторизации локального SOCKS5")
 		}
 	} else {
@@ -145,7 +147,7 @@ func verifyUDPRelay(ctx context.Context, c config) error {
 		return err
 	}
 	assocHead := make([]byte, 4)
-	if _, err := io.ReadFull(control, assocHead); err != nil || assocHead[0] != 5 || assocHead[1] != 0 {
+	if _, err := io.ReadFull(control, assocHead); err != nil || assocHead[0] != 5 || assocHead[1] != 0 || assocHead[2] != 0 {
 		return errors.New("SOCKS5 не открыл UDP ASSOCIATE")
 	}
 	var skipLen int
@@ -176,6 +178,8 @@ func verifyUDPRelay(ctx context.Context, c config) error {
 		return err
 	}
 	defer udp.Close()
+	stopUDP := context.AfterFunc(probeCtx, func() { _ = udp.Close() })
+	defer stopUDP()
 	_ = udp.SetDeadline(deadline)
 
 	const stunHost = "stun.cloudflare.com"

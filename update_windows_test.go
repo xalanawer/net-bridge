@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -286,5 +287,81 @@ func TestFetchUpdateHTTPS(t *testing.T) {
 	mode.Store(2)
 	if cand, tryGit, err := fetchUpdateHTTP(t.Context(), srv.Client(), base, "0.2.5", pub); cand != nil || !tryGit || !errors.Is(err, errUpdatePrivate) {
 		t.Fatalf("private repo 404: cand=%v tryGit=%t err=%v", cand, tryGit, err)
+	}
+}
+
+func TestRollbackVerifiesAllFilesBeforeReplacement(t *testing.T) {
+	for _, mode := range []string{"normal", "operator", "marker", "backup"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			stage := filepath.Join(root, "staged")
+			if err := os.Mkdir(stage, 0700); err != nil {
+				t.Fatal(err)
+			}
+			s := updateStage{dir: stage, root: root, version: "1.2.3", exe: filepath.Join(root, "NetBridge.exe"), files: []string{"LICENSE", "NetBridge.exe"}, hashes: make(map[string][32]byte)}
+			write := func(path, value string) {
+				t.Helper()
+				if err := os.WriteFile(path, []byte(value), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(s.exe, "old")
+			for _, file := range s.files {
+				write(filepath.Join(stage, file), "new")
+				s.hashes[file] = sha256.Sum256([]byte("new"))
+			}
+			if err := s.commit(func(string) error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+			marker := filepath.Join(root, pendingUpdateMarker)
+			data, err := os.ReadFile(marker)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var state pendingUpdateState
+			if err := json.Unmarshal(data, &state); err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "operator":
+				write(filepath.Join(root, "LICENSE"), "operator")
+			case "marker":
+				state.BackupDir += "/other"
+				b, _ := json.Marshal(state)
+				write(marker, string(b))
+			case "backup":
+				write(filepath.Join(root, state.BackupDir, "NetBridge.exe"), "damaged")
+			}
+			err = rollbackUpdateAt(root, "1.2.3")
+			exe, _ := os.ReadFile(s.exe)
+			if mode == "normal" {
+				if err != nil || string(exe) != "old" {
+					t.Fatal(err, string(exe))
+				}
+				if _, err := os.Stat(filepath.Join(root, "LICENSE")); !os.IsNotExist(err) {
+					t.Fatal("new file remained")
+				}
+			} else {
+				if err == nil || string(exe) != "new" {
+					t.Fatal("unsafe rollback", mode)
+				}
+				if _, err := os.Stat(marker); err != nil {
+					t.Fatal("lost recovery state")
+				}
+			}
+		})
+	}
+}
+func TestPruneIgnoresUnownedFolders(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{".netbridge-backup-12345", ".netbridge-backup-personal"} {
+		dir := filepath.Join(root, name)
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		pruneUpdateBackups(root, 0)
+		if _, err := os.Stat(dir); err != nil {
+			t.Fatal("unrelated directory removed")
+		}
 	}
 }

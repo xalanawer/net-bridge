@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"syscall"
 	"time"
@@ -33,6 +34,7 @@ func isRemoveConfirmation(value string) bool {
 }
 
 type setupStatus struct {
+	guestSummary       string
 	personal           bool
 	personalKey        string
 	ID                 uint64                `json:"id"`
@@ -52,6 +54,7 @@ type setupStatus struct {
 	alreadyPersisted   bool
 	manualFirewallPort int
 	unverified         bool
+	importedKey        bool
 }
 
 type profileListItem struct {
@@ -397,8 +400,40 @@ func (a *controller) removeSelfHost(request selfHostRequest) (uint64, error) {
 	})
 }
 
+func parseGuestSummary(response []byte) (string, error) {
+	var body struct {
+		Guests []struct {
+			Name    string `json:"guest"`
+			Expires string `json:"expiresAt"`
+		} `json:"guests"`
+	}
+	invalid := errors.New("сервер вернул неверный список гостей")
+	if json.Unmarshal(extractFramedJSON(response), &body) != nil || body.Guests == nil || len(body.Guests) > 64 {
+		return "", invalid
+	}
+	var lines []string
+	for _, entry := range body.Guests {
+		if !guestNamePattern.MatchString(entry.Name) {
+			return "", invalid
+		}
+		end := "∞"
+		if entry.Expires != "" {
+			t, err := time.Parse(time.RFC3339, entry.Expires)
+			if err != nil {
+				return "", invalid
+			}
+			end = t.UTC().Format("2006-01-02 15:04 UTC")
+		}
+		lines = append(lines, entry.Name+"   ·   "+end)
+	}
+	if len(lines) == 0 {
+		return "—", nil
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
 func (a *controller) revokeSelfHostFriend(request selfHostRequest) (uint64, error) {
-	return a.runProfileSetup("Отзываем прежний гостевой ключ на VPS…", setupKeepSession, func(ctx context.Context, c config, workDir, toolsDir string) (setupStatus, *storedAccess, error) {
+	return a.runProfileSetup("Управление гостевым доступом…", setupKeepSession, func(ctx context.Context, c config, workDir, toolsDir string) (setupStatus, *storedAccess, error) {
 		if c.AccessID == "" {
 			return setupStatus{}, nil, errors.New("отзыв гостевого ключа доступен владельцу Self-Hosted")
 		}
@@ -413,7 +448,7 @@ func (a *controller) revokeSelfHostFriend(request selfHostRequest) (uint64, erro
 		digest := sha256.Sum256([]byte(server.Certificate))
 		action := "revoke"
 		if request.GuestAction != "" {
-			if (request.GuestAction != "issue" && request.GuestAction != "drop") || !guestNamePattern.MatchString(request.Guest) {
+			if request.GuestAction != "list-guests" && request.GuestAction != "prune-expired" && ((request.GuestAction != "issue" && request.GuestAction != "drop") || !guestNamePattern.MatchString(request.Guest)) {
 				return setupStatus{}, nil, errors.New("некорректное имя гостя")
 			}
 			action = request.GuestAction
@@ -421,6 +456,23 @@ func (a *controller) revokeSelfHostFriend(request selfHostRequest) (uint64, erro
 		response, err := runSelfHostCommand(ctx, request, action, hex.EncodeToString(digest[:]))
 		if err != nil {
 			return setupStatus{}, nil, err
+		}
+		if action == "list-guests" {
+			summary, e := parseGuestSummary(response)
+			return setupStatus{shareOnly: true, personal: true, Complete: true, guestSummary: summary}, nil, e
+		}
+		if action == "prune-expired" {
+			var reply struct {
+				Pruned []string `json:"pruned"`
+			}
+			if json.Unmarshal(extractFramedJSON(response), &reply) != nil || reply.Pruned == nil {
+				return setupStatus{}, nil, errors.New("VPS не подтвердил очистку")
+			}
+			msg := "Просроченных ключей нет."
+			if len(reply.Pruned) > 0 {
+				msg = "Просроченные ключи отозваны."
+			}
+			return setupStatus{Message: msg, shareOnly: true, personal: true, Complete: true}, nil, nil
 		}
 		profiles, err := readSelfHostProfiles(request, response)
 		if err != nil {
@@ -455,10 +507,11 @@ func (a *controller) revokeSelfHostFriend(request selfHostRequest) (uint64, erro
 			return setupStatus{}, nil, fmt.Errorf("ключ отозван на VPS, но не сохранён локально: %w", writeErr)
 		}
 		msg := "Прежний гостевой ключ отозван, создан новый."
-		if probeErr := testSelfHostAccessWithTools(ctx, c, friend, toolsDir); probeErr != nil {
+		probeErr := testSelfHostAccessWithTools(ctx, c, friend, toolsDir)
+		if probeErr != nil {
 			msg = fmt.Sprintf("Прежний гостевой ключ отозван и новый сохранён, но проверка не удалась: %v", probeErr)
 		}
-		return setupStatus{Message: msg, shareOnly: true, rotateInvite: true, alreadyPersisted: true}, &updated, nil
+		return setupStatus{Message: msg, shareOnly: true, rotateInvite: true, alreadyPersisted: true, unverified: probeErr != nil}, &updated, nil
 	})
 }
 
@@ -502,10 +555,11 @@ func (a *controller) rotateSelfHostCert(request selfHostRequest) (uint64, error)
 			return setupStatus{}, nil, fmt.Errorf("сертификат обновлён на VPS, но не сохранён локально: %w", writeErr)
 		}
 		msg := "TLS-сертификат обновлён. Раздайте гостям новый ключ доступа."
-		if probeErr := testSelfHostAccessWithTools(ctx, c, friendAccess, toolsDir); probeErr != nil {
+		probeErr := testSelfHostAccessWithTools(ctx, c, friendAccess, toolsDir)
+		if probeErr != nil {
 			msg = fmt.Sprintf("TLS-сертификат обновлён и сохранён, но проверка не удалась: %v", probeErr)
 		}
-		return setupStatus{Message: msg, rotateCert: true, alreadyPersisted: true}, &updated, nil
+		return setupStatus{Message: msg, rotateCert: true, alreadyPersisted: true, unverified: probeErr != nil}, &updated, nil
 	})
 }
 
@@ -529,7 +583,7 @@ func (a *controller) importInvitation(name, key string, connectionOnly bool) (ui
 		if err := testSelfHostAccessWithTools(ctx, c, access, toolsDir); err != nil {
 			return setupStatus{}, nil, err
 		}
-		return setupStatus{Message: "Ключ подключён.", profileName: cleanName}, &storedAccess{Connection: access}, nil
+		return setupStatus{Message: "Ключ подключён.", importedKey: true, profileName: cleanName}, &storedAccess{Connection: access}, nil
 	})
 }
 
@@ -635,7 +689,7 @@ func (a *controller) runProfileSetupInternal(message string, mode setupMode, del
 			default:
 				keepActive := result.keepActive || a.run != nil
 				result.keepActive = keepActive
-				if keepActive && result.Message == "Ключ подключён." {
+				if keepActive && result.importedKey {
 					if result.profileName != "" {
 						result.Message = fmt.Sprintf("Ключ «%s» добавлен.", result.profileName)
 					} else {
@@ -650,7 +704,10 @@ func (a *controller) runProfileSetupInternal(message string, mode setupMode, del
 					a.state.Message = result.Message
 					a.state.MessageKind = msgKindSuccess
 					a.state.Phase = "idle"
-					a.state.Issue = false
+					a.state.Issue = result.unverified
+					if result.unverified {
+						a.state.MessageKind = msgKindWarning
+					}
 				} else if result.keepActive || result.deleteProfileID != "" {
 					a.state.Message = result.Message
 					a.state.MessageKind = msgKindSuccess
@@ -697,9 +754,9 @@ func (a *controller) archiveKeySettings(c config) error {
 		// Leave its protected record untouched.
 		return nil
 	}
-	prefs := keyPreferences{UDPEnabled: c.UDPEnabled, HTTP3Enabled: c.HTTP3Enabled}
+	prefs := keyPreferences{UDPEnabled: c.UDPEnabled, HTTP3Enabled: c.HTTP3Enabled, BackupAccessID: c.BackupAccessID, RouteProcesses: c.RouteProcesses, RouteCIDRs: c.RouteCIDRs}
 	if saved.Connection.DNSDomains == c.DNSDomains && saved.Connection.ProxyDomains == c.ProxyDomains &&
-		saved.Preferences != nil && *saved.Preferences == prefs {
+		reflect.DeepEqual(saved.Preferences, &prefs) {
 		return nil
 	}
 	saved.Connection.DNSDomains, saved.Connection.ProxyDomains = c.DNSDomains, c.ProxyDomains
@@ -713,9 +770,14 @@ func (a *controller) archiveKeySettings(c config) error {
 func configWithSavedKey(c config, id string, saved storedAccess) config {
 	c = configWithAccess(c, saved.Connection)
 	c.AccessID = id
+	c.RouteProcesses, c.RouteCIDRs = nil, nil
 	if saved.Preferences != nil {
 		c.UDPEnabled = saved.Preferences.UDPEnabled
 		c.HTTP3Enabled = saved.Preferences.HTTP3Enabled
+		c.RouteProcesses, c.RouteCIDRs = saved.Preferences.RouteProcesses, saved.Preferences.RouteCIDRs
+		if b := saved.Preferences.BackupAccessID; b != "" && b != id && c.findProfile(b) != nil {
+			c.BackupAccessID = b
+		}
 	}
 	return c
 }
@@ -1053,6 +1115,7 @@ func configWithAccess(c config, access managedAccess) config {
 	c.SetupRequired = false
 	c.HTTPSProxy, c.DoH, c.DoHIP = "", "", ""
 	c.HTTP3Enabled = false
+	c.BackupAccessID, c.BackupAccess = "", nil
 	c.DNSDomains, c.ProxyDomains = access.DNSDomains, access.ProxyDomains
 	c.UDP, c.DiscordUDP, c.Access = nil, nil, &access
 	return c

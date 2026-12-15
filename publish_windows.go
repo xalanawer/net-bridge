@@ -85,8 +85,9 @@ func (c config) fullVPSPolicyHash() string {
 	return hash
 }
 
-func runPublishSSH(ctx context.Context, sshExe, sshHost string, payloadJSON []byte) (string, error) {
-	script := strings.Replace(remoteDomainSyncScript, "__PAYLOAD__", base64.StdEncoding.EncodeToString(payloadJSON), 1)
+func runPublishSSH(ctx context.Context, sshExe, sshHost, operation string, payloadJSON []byte) (string, error) {
+	script := strings.Replace(remoteDomainSyncScript, "__PUBLISH_OPERATION__", operation, 1)
+	script = strings.Replace(script, "__PAYLOAD__", base64.StdEncoding.EncodeToString(payloadJSON), 1)
 	cmd := exec.CommandContext(ctx, sshExe,
 		"-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=yes",
 		"--", sshHost, `if [ "$(id -u)" = 0 ]; then exec python3 -; else exec sudo -n python3 -; fi`)
@@ -107,25 +108,22 @@ func runPublishSSH(ctx context.Context, sshExe, sshHost string, payloadJSON []by
 func parseAppliedMarker(output, expectedHash string) (uint64, bool) {
 	for _, line := range strings.Split(output, "\n") {
 		fields := strings.Fields(strings.TrimSpace(line))
-		if len(fields) >= 2 && fields[0] == "NB-APPLIED" && fields[1] == expectedHash {
-			var ver uint64
-			if len(fields) >= 3 {
-				ver, _ = strconv.ParseUint(fields[2], 10, 64)
-			}
-			return ver, true
+		if len(fields) == 3 && fields[0] == "NB-APPLIED" && fields[1] == expectedHash {
+			ver, err := strconv.ParseUint(fields[2], 10, 64)
+			return ver, err == nil && ver > 0
 		}
 	}
 	return 0, false
 }
 
-func queryRemotePolicyState(parent context.Context, sshExe, sshHost, endpoint string) (policyHash string, version uint64, ok bool) {
+func queryRemotePolicyState(parent context.Context, sshExe, sshHost, endpoint, operation string) (policyHash string, version uint64, ok bool) {
 	qCtx, cancel := context.WithTimeout(parent, 12*time.Second)
 	defer cancel()
 	payload, err := json.Marshal(map[string]any{"endpoint": endpoint, "queryOnly": true})
 	if err != nil {
 		return "", 0, false
 	}
-	out, err := runPublishSSH(qCtx, sshExe, sshHost, payload)
+	out, err := runPublishSSH(qCtx, sshExe, sshHost, operation, payload)
 	if err != nil {
 		return "", 0, false
 	}
@@ -135,10 +133,11 @@ func queryRemotePolicyState(parent context.Context, sshExe, sshHost, endpoint st
 			continue
 		}
 		var state struct {
+			Operation    string `json:"operation"`
 			Version      uint64 `json:"version"`
 			PolicySHA256 string `json:"policySha256"`
 		}
-		if json.Unmarshal([]byte(raw), &state) == nil && state.PolicySHA256 != "" {
+		if json.Unmarshal([]byte(raw), &state) == nil && state.PolicySHA256 != "" && state.Operation == operation && state.Version > 0 {
 			return state.PolicySHA256, state.Version, true
 		}
 	}
@@ -169,7 +168,8 @@ func publishDomainsWithVersion(ctx context.Context, c config) (string, uint64, e
 
 	runCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	out, err := runPublishSSH(runCtx, sshExe, sshHost, payloadJSON)
+	operation := newAccessID()
+	out, err := runPublishSSH(runCtx, sshExe, sshHost, operation, payloadJSON)
 	if err == nil {
 		if ver, ok := parseAppliedMarker(out, expectedHash); ok {
 			flushWindowsDNS()
@@ -180,7 +180,7 @@ func publishDomainsWithVersion(ctx context.Context, c config) (string, uint64, e
 	// If SSH dropped after server commit (before stdout arrived), reconcile by
 	// querying the persistent server policy state once before reporting failure.
 	if ctx.Err() == nil {
-		if remoteHash, remoteVer, ok := queryRemotePolicyState(ctx, sshExe, sshHost, strings.TrimSpace(c.DoHIP)); ok && remoteHash == expectedHash {
+		if remoteHash, remoteVer, ok := queryRemotePolicyState(ctx, sshExe, sshHost, strings.TrimSpace(c.DoHIP), operation); ok && remoteHash == expectedHash {
 			flushWindowsDNS()
 			return expectedHash, remoteVer, nil
 		}

@@ -342,6 +342,7 @@ func checkUDPRelay(t *testing.T, c config, toolsDirectory, serverIP string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer clear(settings)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, filepath.Join(toolsDirectory, singBox.file), "run", "-c", "stdin", "--disable-color")
@@ -356,6 +357,17 @@ func checkUDPRelay(t *testing.T, c config, toolsDirectory, serverIP string) {
 	defer func() { cancel(); <-exits }()
 	if err := waitPort(ctx, port, exits); err != nil {
 		t.Fatal(err)
+	}
+	if c.localSecret != "" {
+		c.SOCKSPort = port
+		if err := verifyUDPRelay(ctx, c); err != nil {
+			t.Fatalf("protected UDP health check: %v", err)
+		}
+		c.localSecret = ""
+		if err := verifyUDPRelay(ctx, c); err == nil {
+			t.Fatal("protected proxy accepted anonymous check")
+		}
+		return
 	}
 	control, err := net.DialTimeout("tcp4", loopback(port), 3*time.Second)
 	if err != nil {

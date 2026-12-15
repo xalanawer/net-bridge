@@ -9,6 +9,8 @@ import (
 	"math/rand/v2"
 	"net"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -32,7 +34,7 @@ type dashboard struct {
 	Health              connectionHealth `json:"health,omitempty"`
 	PolicySync          string           `json:"policySync,omitempty"`
 	PolicyVersion       uint64           `json:"policyVersion,omitempty"`
-	HealthWarning       string
+	HealthWarning       string           // Persistent startup warning. status() adds current probe failures.
 	CheckWarning        string
 	StatsWarning        bool
 	Issue               bool        `json:"issue"`
@@ -53,29 +55,52 @@ type dashboard struct {
 	NoticeSeq           uint64 `json:"-"`
 }
 
+// Only inputs used in buildFullVPSPolicyPayload belong in this cache.
+type policyInputs struct {
+	ip, dns, proxy string
+	udp            bool
+}
+
+type policyHashCache struct {
+	key  policyInputs
+	hash string
+}
+
+func (memo *policyHashCache) current(c config) string {
+	if c.AccessID != "" || c.SetupRequired {
+		return ""
+	}
+	key := policyInputs{c.DoHIP, c.DNSDomains, c.ProxyDomains, c.UDPEnabled}
+	if memo.key != key {
+		memo.key, memo.hash = key, c.fullVPSPolicyHash()
+	}
+	return memo.hash
+}
+
 type controller struct {
-	mu               sync.Mutex
-	config           config
-	profile          string
-	primary          string
-	preset           string
-	work             string
-	rootWork         string
-	testID           string
-	tools            string
-	toolsTUN         bool
-	run              *session
-	taskDone         chan struct{}
-	reconnect        bool
-	state            dashboard
-	changed          chan struct{}
-	ctx              context.Context
-	cancel           context.CancelFunc
-	worker           *tunWorker
-	traffic          trafficTracker
-	trafficUnsavedRx uint64
-	trafficUnsavedTx uint64
-	lastTrafficSave  time.Time
+	savedPolicy, runningPolicy policyHashCache
+	mu                         sync.Mutex
+	config                     config
+	profile                    string
+	primary                    string
+	preset                     string
+	work                       string
+	rootWork                   string
+	testID                     string
+	tools                      string
+	toolsTUN                   bool
+	run                        *session
+	taskDone                   chan struct{}
+	reconnect                  bool
+	state                      dashboard
+	changed                    chan struct{}
+	ctx                        context.Context
+	cancel                     context.CancelFunc
+	worker                     *tunWorker
+	traffic                    trafficTracker
+	trafficUnsavedRx           uint64
+	trafficUnsavedTx           uint64
+	lastTrafficSave            time.Time
 }
 
 type session struct {
@@ -123,6 +148,9 @@ func (a *controller) status() dashboard {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	state := a.state
+	if state.Health.degraded() {
+		state.HealthWarning = composeHealthWarning(state.HealthWarning, state.Health)
+	}
 	if state.HealthWarning == "" {
 		state.HealthWarning = state.CheckWarning
 	}
@@ -153,12 +181,12 @@ func (a *controller) status() dashboard {
 	state.TUN = a.toolsTUN
 	state.CanStop = a.reconnect || (a.run != nil && a.run.Err() == nil)
 	if a.config.AccessID == "" && !a.config.SetupRequired {
-		curHash := a.config.fullVPSPolicyHash()
+		curHash := a.savedPolicy.current(a.config)
 		state.PolicyVersion = a.config.PublishedPolicyVersion
 		switch {
 		case curHash == "" || a.config.PublishedPolicyHash == "" || curHash != a.config.PublishedPolicyHash:
 			state.PolicySync = "saved_unpublished"
-		case a.run != nil && state.Phase == "ready" && a.run.config.fullVPSPolicyHash() != curHash:
+		case a.run != nil && state.Phase == "ready" && a.runningPolicy.current(a.run.config) != curHash:
 			state.PolicySync = "published_pending_apply"
 		case a.run != nil && state.Phase == "ready":
 			state.PolicySync = "applied"
@@ -421,8 +449,8 @@ func (a *controller) effectiveConfigFrom(c config, work, preset string) config {
 		if saved, err := loadStoredAccess(work, c.AccessID); err == nil {
 			c.Access = &saved.Connection
 		}
-		if c.BackupAccessID != "" && c.BackupAccessID != c.AccessID {
-			if backup, err := loadStoredAccess(work, c.BackupAccessID); err == nil {
+		if c.BackupAccessID != "" && c.BackupAccessID != c.AccessID && c.findProfile(c.BackupAccessID) != nil {
+			if backup, err := loadStoredAccess(work, c.BackupAccessID); err == nil && c.Access != nil && backup.Connection.Server.Server != c.Access.Server.Server {
 				c.BackupAccess = &backup.Connection
 			}
 		}
@@ -494,7 +522,7 @@ func (a *controller) startSaved() error {
 		return errors.New("дождитесь завершения текущей операции")
 	}
 	snap := a.config
-	snap.Profiles = append([]keyProfileMeta(nil), a.config.Profiles...)
+	snap.Profiles = slices.Clone(a.config.Profiles)
 	work, preset := a.work, a.preset
 	a.mu.Unlock()
 
@@ -513,7 +541,7 @@ func (a *controller) startSaved() error {
 	if a.run != nil || a.taskDone != nil {
 		return errors.New("дождитесь завершения текущей операции")
 	}
-	if a.config.AccessID != snap.AccessID {
+	if a.work != work || a.preset != preset || !reflect.DeepEqual(a.config, snap) {
 		return errors.New("профиль изменился, повторите подключение")
 	}
 	a.config = c
@@ -615,15 +643,7 @@ func (a *controller) check() error {
 		a.taskDone = nil
 		a.state.Task = ""
 		if a.run == service && a.state.Phase == "ready" {
-			a.state.Health = health
-			a.state.Message = message
-			if kind == msgKindError || kind == msgKindWarning {
-				a.state.CheckWarning = message
-			} else if kind == msgKindSuccess {
-				a.state.CheckWarning = ""
-			}
-			a.state.MessageKind = kind
-			a.state.NoticeSeq++
+			a.setCheckResultLocked(message, kind, health)
 		}
 		a.notifyLocked()
 	}()
@@ -754,17 +774,25 @@ const relayUnavailable = "Не удалось подтвердить досту�
 const udpRelayUnavailable = "UDP через VPS не подтверждён. Голосовые и игровые соединения могут не работать."
 const dnsUnavailable = "Системный DNS не подтвердил маршрутизацию выбранных доменов."
 
-func stripHealthNotices(s string) string {
-	for _, msg := range []string{relayUnavailable, udpRelayUnavailable, dnsUnavailable} {
-		s = strings.ReplaceAll(s, msg, "")
+// Automatic checks replace only the components that they actually measure.
+// Direct and selected-site HTTPS failures require a new manual check.
+func (a *controller) setCheckResultLocked(message, kind string, health connectionHealth) {
+	a.state.Health = health
+	a.state.Message, a.state.MessageKind = message, kind
+	a.state.CheckWarning = ""
+	if kind == msgKindError && (!health.degraded() || (health.TCP == healthDegraded && health.VPS == healthOK)) {
+		a.state.CheckWarning = message
 	}
-	return strings.Join(strings.Fields(s), " ")
+	a.state.NoticeSeq++
 }
 
 func composeHealthWarning(base string, h connectionHealth) string {
 	var parts []string
 	if base != "" {
 		parts = append(parts, base)
+	}
+	if h.Adapter == healthError {
+		parts = append(parts, "Адаптер NetBridge недоступен")
 	}
 	if h.VPS == healthDegraded || h.VPS == healthError || h.TCP == healthDegraded || h.TCP == healthError {
 		parts = append(parts, relayUnavailable)
@@ -781,7 +809,8 @@ func composeHealthWarning(base string, h connectionHealth) string {
 
 // Relay reachability is separate from the state of the adapter and manual diagnostics.
 func (a *controller) watchRelay(ctx context.Context, s *session, c config, initial string, initialHealth connectionHealth) {
-	base := stripHealthNotices(initial)
+	base := initial
+	lastFull := time.Now()
 	health := initialHealth
 	if health.Adapter == "" {
 		health.Adapter = healthOK
@@ -832,49 +861,48 @@ func (a *controller) watchRelay(ctx context.Context, s *session, c config, initi
 			}
 		case <-time.After(delay):
 		}
-		nextHealth := health
-		if !tunnelInterfaceReady() {
-			nextHealth.Adapter = healthError
-		} else {
-			nextHealth.Adapter = healthOK
-		}
-		probe, cancel := context.WithTimeout(ctx, 12*time.Second)
-		tcpErr := verifyProxy(probe, c)
-		if tcpErr != nil {
-			nextHealth.TCP = healthDegraded
-			nextHealth.VPS = healthDegraded
-			if c.UDPEnabled {
-				nextHealth.UDP = healthDegraded
-			}
-		} else {
-			nextHealth.TCP = healthOK
-			nextHealth.VPS = healthOK
-			// Keep steady-state overhead minimal: only probe DNS/UDP when
-			// recovering from degradation or right after a network interface event.
-			if netEvent || health.DNS != healthOK {
-				nextHealth.DNS = probeDNSHealth(probe, c)
-			}
-			if c.UDPEnabled && (netEvent || health.UDP != healthOK) {
-				if udpErr := verifyUDPRelay(probe, c); udpErr != nil {
-					nextHealth.UDP = healthDegraded
-				} else {
-					nextHealth.UDP = healthOK
-				}
-			}
-		}
-		cancel()
-		if nextHealth == health {
-			continue
-		}
-		health = nextHealth
-		warning := composeHealthWarning(base, health)
 		a.mu.Lock()
 		if ctx.Err() != nil || a.run != s || a.state.Phase != "ready" {
 			a.mu.Unlock()
 			return
 		}
+		health = a.state.Health
+		a.mu.Unlock()
+		nextHealth := health
+		if !tunnelInterfaceReady() {
+			// Avoid sending a selected DNS probe to Windows after TUN disappears.
+			nextHealth = connectionHealth{Adapter: healthError}
+			if !c.UDPEnabled {
+				nextHealth.UDP = healthDisabled
+			}
+		} else {
+			// Keep checking the other components on their normal schedule
+			// even if one of them has been degraded for a long time.
+			full := netEvent || !degraded || time.Since(lastFull) >= 2*time.Minute
+			if full {
+				lastFull = time.Now()
+			}
+			nextHealth.Adapter = healthOK
+			probe, cancel := context.WithTimeout(ctx, 20*time.Second)
+			nextHealth = probeRelayHealth(probe, c, nextHealth, full)
+			cancel()
+		}
+		if nextHealth == health {
+			continue
+		}
+		warning := composeHealthWarning(base, nextHealth)
+		a.mu.Lock()
+		if ctx.Err() != nil || a.run != s || a.state.Phase != "ready" {
+			a.mu.Unlock()
+			return
+		}
+		if a.state.Health != health || a.state.Task == "check" {
+			health = a.state.Health
+			a.mu.Unlock()
+			continue
+		}
+		health = nextHealth
 		a.state.Health = health
-		a.state.HealthWarning = warning
 		if a.state.Task == "" {
 			if warning != "" {
 				a.state.Message = warning

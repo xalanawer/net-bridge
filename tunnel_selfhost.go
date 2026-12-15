@@ -184,7 +184,7 @@ func (c config) selfHostedTunnelConfig(probePort int, ipv6 bool, antigravityPort
 				"action": "reject", "no_drop": true})
 		}
 	}
-	if c.UDPEnabled && hasDiscordDomain(selected) {
+	if !c.DisableDiscordProcess && c.UDPEnabled && hasDiscordDomain(selected) {
 		routeRules = append(routeRules, udpRule(fields{"process_name": discordProcesses}))
 	}
 	if len(customProcesses) > 0 {

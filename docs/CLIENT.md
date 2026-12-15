@@ -42,11 +42,11 @@ NetBridge separates user interaction from privileged networking into two process
 ## Network Interfaces & Ports
 
 While connected in Global mode, `netbridge-sing-box.exe` creates:
-- **Wintun interface `NetBridge`:** `172.29.164.1/30` and IPv6 ULA `fd7a:746e:164::1/126` (capturing stray IPv6 DNS/traffic even on IPv4-only hosts), MTU `1380`, `mixed` stack, `auto_route`, `strict_route`.
-- **Leak & Protocol Controls:** DNS port `53` hijacked; DoT (`853`) rejected with `no_drop: true`; Firefox DoH canary (`use-application-dns.net`) answered with `NXDOMAIN`; LAN/RFC1918 bypass and FakeIP-resolved TCP fast-path for selected domains are applied prior to `sniff`; protocol sniffing is scoped to `[80, 443, 8080, 8443]` (`50ms`).
+- **Wintun interface `NetBridge`:** `172.29.164.1/30` and IPv6 ULA `fd7a:746e:164::1/126` (capturing stray IPv6 DNS/traffic even on IPv4-only hosts), default MTU `1380`, `mixed` stack, `auto_route`, `strict_route`.
+- **Leak & Protocol Controls:** DNS port `53` hijacked; DoT (`853`) rejected with `no_drop: true`; Firefox DoH canary (`use-application-dns.net`) answered with `NXDOMAIN`; LAN/RFC1918 bypass and FakeIP-resolved TCP fast-path for selected domains are applied prior to `sniff`; protocol sniffing defaults to `[80, 443, 8080, 8443]` with a `100ms` timeout. The profile can set `extraSniffPorts` and `sniffTimeoutMs`.
 - **FakeIP ranges & Cache:** `198.18.0.0/15` (and `2001:2::/48` in VPS mode when IPv6 is available), `rewrite_ttl: 60`, kept in RAM (`store_fakeip: false`) to avoid synchronous disk fsync stalls per new subdomain while `%ProgramData%\NetBridge\state\fakeip-cache.db` stays enabled for general `sing-box` cache metadata; unmapped FakeIP packets are rejected before `final: direct`.
 - **Loopback proxies:** HTTP on `127.0.0.1:8080` and SOCKS5 on `127.0.0.1:1080` (configurable via `httpPort` / `socksPort` `>= 1024` in profile JSON).
-- **Antigravity compatibility:** NetBridge automatically routes Antigravity model APIs present in the domain lists. If port `127.0.0.1:53129` is available, the session also exposes a loopback HTTP proxy for clients already configured with that address. Non-API requests fall through to standard split-routing rules. The listener closes with the session.
+- **Antigravity compatibility:** NetBridge automatically routes Antigravity model APIs present in the domain lists. If `lockLocalProxy` is off and port `127.0.0.1:53129` is available, the session also exposes a loopback HTTP proxy for clients already configured with that address. Non-API requests fall through to standard split-routing rules. The listener closes with the session.
 
 ## System Settings Recovery
 

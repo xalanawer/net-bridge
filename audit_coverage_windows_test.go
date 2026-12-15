@@ -210,6 +210,20 @@ func TestDesktopFinishSetupPreservesFirewallHintAndDirtySplit(t *testing.T) {
 		t.Fatal("revertServerDraft did not clear serverDirty")
 	}
 
+	// Both localized and unlocalized messages must use the typed result.
+	for i, tc := range []struct {
+		message string
+		warn    bool
+	}{{"The key changed but verification timed out.", true}, {"проверка не удалась ранее, теперь доступ есть", false}} {
+		d.setup.task = uint64(12 + i)
+		d.state.Setup = setupStatus{ID: d.setup.task, Complete: true, personal: true, shareOnly: true,
+			Message: tc.message, unverified: tc.warn}
+		d.finishSetup()
+		if d.setup.message != tc.message || d.setup.messageIsErr != tc.warn {
+			t.Fatal("guest warning inferred from text instead of result")
+		}
+	}
+
 	// Verify finishSetup preserves manualFirewallPort into persistent firewallHint and logs WARN.
 	d.setup.task = 7
 	d.setup.connectWhenReady = false
@@ -409,6 +423,9 @@ func TestSingBoxCheckAcceptsGeneratedConfigs(t *testing.T) {
 			c.StrictSelected = true
 			c.LockLocalProxy = true
 			c.ExtraSniffPorts = []int{2053}
+			c.AllowedTCPPorts = []int{80, 443}
+			c.RouteProcesses = []string{"example.exe"}
+			c.RouteCIDRs = []string{"8.8.8.8"}
 			c.UpMbps = 35
 			if err := c.nextFakePool(t.TempDir(), false); err != nil {
 				t.Fatal(err)
@@ -418,6 +435,15 @@ func TestSingBoxCheckAcceptsGeneratedConfigs(t *testing.T) {
 		{"full-vps-v4", fullVPS, func(c config) ([]byte, error) { return c.tunnelConfigWithOptions(0, false, 53129, cachePath) }},
 		{"full-vps-v6", fullVPS, func(c config) ([]byte, error) { return c.tunnelConfigWithOptions(0, true, 53129, cachePath) }},
 		{"full-vps-no-udp", func() config { c := fullVPS; c.UDPEnabled = false; return c }(), func(c config) ([]byte, error) { return c.tunnelConfigWithOptions(0, false, 0, cachePath) }},
+		{"selfhost-two-vps", func() config {
+			c := selfHosted
+			c.BackupAccessID = newAccessID()
+			c.BackupAccess = &managedAccess{Server: hysteriaProfile{
+				Server: "8.8.8.8", Port: 9443, ServerName: "8.8.8.8",
+				Password: "friend:test-password", Certificate: makeTestSelfSignedCertPEM(t, "8.8.8.8"),
+			}, MaxUpMbps: 12, MaxDownMbps: 42}
+			return c
+		}(), func(c config) ([]byte, error) { return c.tunnelConfigWithOptions(0, true, 53129, cachePath) }},
 		{"selfhost-tun", selfHosted, func(c config) ([]byte, error) { return c.tunnelConfigWithOptions(0, false, 53129, cachePath) }},
 		{"selfhost-probe", selfHosted, func(c config) ([]byte, error) { return c.tunnelConfigWithOptions(19123, false, 0, "") }},
 	}

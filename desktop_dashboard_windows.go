@@ -1206,7 +1206,7 @@ func (d *desktop) drawServer(u *anyui.UI, compact bool) {
 
 				capability := d.updateCopy("Self-Hosted · Один VPS, три сессии. Для выбранных доменов доступен IPv4.", "Self-Hosted · One VPS, three sessions. Selected domains use IPv4.")
 				if d.draft.AccessID != "" && d.draft.BackupAccessID != "" && d.draft.BackupAccessID != d.draft.AccessID {
-					capability = d.updateCopy("Self-Hosted · Основной + независимый резервный VPS (автопереключение). Для выбранных доменов доступен IPv4.", "Self-Hosted · Primary + independent backup VPS (auto-failover). Selected domains use IPv4.")
+					capability = d.updateCopy("Self-Hosted · Выбор между двумя VPS по задержке. Оба могут получать трафик и DNS.", "Self-Hosted · Latency-based selection between two servers. Either may receive traffic and DNS.")
 				}
 				if d.draft.AccessID == "" {
 					capability = d.updateCopy("Full VPS · В примере Naïve разрешены TCP 80, 443, 2053, 2083, 2087, 2096, 8443. UDP через VPS рассчитан на IPv4.", "Full VPS · Sample Naïve ports are TCP 80, 443, 2053, 2083, 2087, 2096, 8443. VPS UDP targets IPv4.")
@@ -1233,6 +1233,7 @@ func (d *desktop) drawServer(u *anyui.UI, compact bool) {
 					}{
 						{"keep-proxy", d.updateCopy("Сохранить системный прокси", "Keep system proxy"), d.updateCopy("Не отключать WinINet и PAC. Они могут менять маршрут.", "Keep WinINet and PAC active. They can affect routing."), &d.draft.KeepSystemProxy},
 						{"lock-proxy", d.updateCopy("Закрыть локальные прокси", "Restrict local proxies"), d.updateCopy("HTTP и SOCKS доступны только внутренним проверкам. Прокси Antigravity отключён.", "Limit HTTP and SOCKS to internal checks. Disable Antigravity proxy."), &d.draft.LockLocalProxy},
+						{"discord-domains", d.updateCopy("Discord только по доменам", "Discord domains only"), d.updateCopy("Не выбирать UDP по имени процесса. Голосовые соединения по IP могут пойти напрямую.", "Disable name-based UDP rules. Voice traffic to raw IPs may go direct."), &d.draft.DisableDiscordProcess},
 						{"strict-selected", d.updateCopy("Строгий режим выбранных доменов", "Strict fail-closed for selected domains"), d.updateCopy("Блокировать прямой выход (включая нестандартные TCP-порты Full VPS) для выбранных доменов.", "Block direct fallback (including non-443 Full VPS TCP) for selected domains."), &d.draft.StrictSelected},
 					} {
 						if uiGroupedSettingRow(u, option.id, option.title, option.hint, option.value, locked, "") {
@@ -1249,8 +1250,8 @@ func (d *desktop) drawServer(u *anyui.UI, compact bool) {
 							}
 						}
 						if uiGroupedActionRow(u, "cycle-backup-vps",
-							d.updateCopy("Резервный VPS (failover)", "Backup VPS (failover)"),
-							d.updateCopy("Независимый сервер для автопереключения при отказе основного: ", "Independent server for automatic failover: ")+backupName,
+							d.updateCopy("Второй VPS для выбора по задержке", "Second VPS for latency selection"),
+							d.updateCopy("Трафик может идти на этот VPS даже при доступности основного · ", "Can receive traffic even when the primary is healthy · ")+backupName,
 							d.updateCopy("Сменить", "Cycle"), "", btnSecondary, locked) {
 							var candidates []string
 							candidates = append(candidates, "")
@@ -1800,6 +1801,7 @@ func (d *desktop) updateDraftDirty() {
 	d.serverDirty = cur.DoH != strings.TrimSpace(saved.DoH) ||
 		cur.DoHIP != strings.TrimSpace(saved.DoHIP) ||
 		cur.UDPEnabled != saved.UDPEnabled ||
+		cur.DisableDiscordProcess != saved.DisableDiscordProcess ||
 		cur.HTTP3Enabled != saved.HTTP3Enabled || cur.KeepSystemProxy != saved.KeepSystemProxy || cur.LockLocalProxy != saved.LockLocalProxy || cur.StrictSelected != saved.StrictSelected || cur.BackupAccessID != saved.BackupAccessID
 	d.routingDirty = cur.DNSDomains != d.savedDNSList ||
 		cur.ProxyDomains != d.savedProxyList
@@ -1820,6 +1822,7 @@ func (d *desktop) revertServerDraft() {
 	d.draft.DoHIP = saved.DoHIP
 	d.draft.UDPEnabled = saved.UDPEnabled
 	d.draft.HTTP3Enabled = saved.HTTP3Enabled
+	d.draft.DisableDiscordProcess = saved.DisableDiscordProcess
 	d.draft.KeepSystemProxy, d.draft.LockLocalProxy, d.draft.StrictSelected, d.draft.BackupAccessID = saved.KeepSystemProxy, saved.LockLocalProxy, saved.StrictSelected, saved.BackupAccessID
 	d.serverDirty = false
 }

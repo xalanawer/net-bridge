@@ -81,6 +81,9 @@ func runTunSession(ctx context.Context, req tunStartRequest, runtimeDir, stateDi
 	}
 	ipv6 := physicalIPv6Available()
 	port, portWarning := availableAntigravityProxyPort(c)
+	if c.Access != nil && c.BackupAccessID != "" && c.BackupAccess == nil {
+		portWarning = strings.TrimSpace(portWarning + " Второй VPS недоступен. Используется только основной сервер.")
+	}
 	if localRangeConflict() {
 		portWarning = strings.TrimSpace(portWarning + " Диапазон TUN или FakeIP пересекается с локальной сетью.")
 	}
@@ -297,7 +300,7 @@ func runSingBoxSession(ctx context.Context, c config, ipv6 bool, antigravityPort
 				// Exercise TCP, DNS, and UDP (when enabled) separately before
 				// advertising readiness so degraded states are never masked.
 				probeCtx, cancel := context.WithDeadline(ctx, deadline)
-				tcpErr := verifyProxy(probeCtx, c)
+				health = probeRelayHealth(probeCtx, c, health, true)
 				if ctx.Err() != nil {
 					cancel()
 					return nil
@@ -307,28 +310,6 @@ func runSingBoxSession(ctx context.Context, c config, ipv6 bool, antigravityPort
 					cancel()
 					return formatSingBoxExitError(waitErr, string(logTail.data[:logTail.used]), logTail.truncated)
 				default:
-				}
-				if tcpErr != nil {
-					health.TCP = healthDegraded
-					health.VPS = healthDegraded
-					warnings = append(warnings, relayUnavailable)
-				} else {
-					health.TCP = healthOK
-					health.VPS = healthOK
-				}
-				health.DNS = probeDNSHealth(probeCtx, c)
-				if health.DNS == healthDegraded {
-					warnings = append(warnings, dnsUnavailable)
-				}
-				if c.UDPEnabled {
-					if tcpErr != nil {
-						health.UDP = healthDegraded
-					} else if udpErr := verifyUDPRelay(probeCtx, c); udpErr != nil {
-						health.UDP = healthDegraded
-						warnings = append(warnings, udpRelayUnavailable)
-					} else {
-						health.UDP = healthOK
-					}
 				}
 				cancel()
 				if ctx.Err() != nil {
@@ -696,6 +677,27 @@ func diagnosticAnswersMatch(addresses []net.IP, fakeNet *net.IPNet, routed bool)
 		}
 	}
 	return len(addresses) > 0
+}
+
+func probeRelayHealth(ctx context.Context, c config, h connectionHealth, full bool) connectionHealth {
+	if verifyProxy(ctx, c) != nil {
+		h.TCP, h.VPS = healthDegraded, healthDegraded
+	} else {
+		h.TCP, h.VPS = healthOK, healthOK
+	}
+	if full || h.DNS != healthOK {
+		h.DNS = probeDNSHealth(ctx, c)
+	}
+	if !c.UDPEnabled {
+		h.UDP = healthDisabled
+	} else if full || h.UDP != healthOK {
+		if verifyUDPRelay(ctx, c) != nil {
+			h.UDP = healthDegraded
+		} else {
+			h.UDP = healthOK
+		}
+	}
+	return h
 }
 
 func probeDNSHealth(ctx context.Context, c config) string {

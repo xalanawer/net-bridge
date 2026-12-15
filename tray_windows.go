@@ -90,6 +90,7 @@ type notificationIcon struct {
 }
 
 type trayWindow struct {
+	onInstallerClose                                         func() bool
 	hwnd, callback, showMessage, quitMessage, taskbarMessage uintptr
 	icon                                                     notificationIcon
 	added                                                    bool
@@ -362,7 +363,11 @@ func (t *trayWindow) windowProc(hwnd, message, wParam, lParam, _, _ uintptr) uin
 	case t.quitMessage != 0 && message == t.quitMessage:
 		// wParam == 1 comes from the installer/uninstaller and must cleanly
 		// stop the active TUN session and exit instead of blocking on a modal.
-		if t.quit != nil && (wParam == 1 || t.onCloseRequest == nil || !t.onCloseRequest()) {
+		intercept := t.onCloseRequest
+		if wParam == 1 {
+			intercept = t.onInstallerClose
+		}
+		if t.quit != nil && (intercept == nil || !intercept()) {
 			t.quit()
 		}
 		return 0

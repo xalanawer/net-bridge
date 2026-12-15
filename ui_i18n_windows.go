@@ -965,6 +965,14 @@ func formatDomainCount(lang string, n int) string {
 }
 
 var backendExactTranslationsEN = map[string]string{
+	"Управление гостевым доступом…":                               "Managing guest access…",
+	"сервер вернул неверный список гостей":                        "Invalid guest list from the server.",
+	"Просроченных ключей нет.":                                    "No expired keys.",
+	"Просроченные ключи отозваны.":                                "Expired keys revoked.",
+	"VPS не подтвердил очистку":                                   "The VPS did not confirm guest cleanup.",
+	"Второй VPS недоступен. Используется только основной сервер.": "Second VPS unavailable. Only the primary server is in use.",
+	"Адаптер NetBridge недоступен":                                "NetBridge adapter unavailable",
+	"не удалось зарегистрировать восстановление прокси Windows":   "Failed to schedule Windows proxy recovery",
 	relayUnavailable:      "Access through the VPS is unconfirmed. Check your connection.",
 	networkChangedWarning: "IPv6 availability changed. Reconnect to refresh DNS policy.",
 	"Доступ через VPS подтверждён":                                                                 "VPS access confirmed",

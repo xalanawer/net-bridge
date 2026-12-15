@@ -8,10 +8,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -34,6 +36,9 @@ func TestTunnelDNSUsesSeparateResolvers(t *testing.T) {
 		HTTPSProxy: "https://test:password@dns.example.com",
 		HTTPPort:   8080, SOCKSPort: 1080,
 		DNSDomains: "smart.example.net", ProxyDomains: "proxy.example.net",
+	}
+	if err := c.nextFakePool(t.TempDir(), false); err != nil {
+		t.Fatal(err)
 	}
 	generated, err := c.tunnelConfig(0, false)
 	if err != nil {
@@ -112,7 +117,7 @@ func TestTunnelDNSUsesSeparateResolvers(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	_, pool, _ := net.ParseCIDR(fakeIPv4)
+	_, pool, _ := net.ParseCIDR(c.pool4())
 	used := map[string]bool{}
 	for _, tc := range []struct {
 		name, address string
@@ -156,6 +161,36 @@ func TestTunnelDNSUsesSeparateResolvers(t *testing.T) {
 	hints := reply.Answer[0].(*dns.HTTPS).Value
 	if len(hints) != 1 || hints[0].Key() != dns.SVCB_IPV4HINT {
 		t.Fatalf("unexpected HTTPS address hints on IPv4 network: %v", hints)
+	}
+	// A burst entirely inside the synthetic suffix must use the current
+	// generation. Neither a real upstream answer nor duplicate allocation
+	// is acceptable before the pool wraps.
+	const count = 1024
+	ips := make([]string, count)
+	var wg sync.WaitGroup
+	for worker := range 8 {
+		wg.Go(func() {
+			for i := worker; i < count; i += 8 {
+				reply, err := query(fmt.Sprintf("q%d.proxy.example.net.", i), dns.TypeA, 3*time.Second)
+				if err != nil || reply == nil || len(reply.Answer) != 1 {
+					t.Errorf("query %d: %v", i, err)
+					return
+				}
+				a, ok := reply.Answer[0].(*dns.A)
+				if !ok || !pool.Contains(a.A) {
+					t.Errorf("non-FakeIP answer at %d", i)
+					return
+				}
+				ips[i] = a.A.String()
+			}
+		})
+	}
+	wg.Wait()
+	for _, ip := range ips {
+		if ip == "" || used[ip] {
+			t.Fatalf("invalid or duplicate allocation %s", ip)
+		}
+		used[ip] = true
 	}
 }
 

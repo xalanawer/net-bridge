@@ -4,6 +4,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -86,7 +87,9 @@ def reload_rules(service):
 def prune_backups(path, keep=5):
     prefix = path.name + '.backup-'
     backups = sorted(
-        (f for f in path.parent.iterdir() if f.is_file() and f.name.startswith(prefix)),
+        (f for f in path.parent.iterdir() if f.name.startswith(prefix)
+         and re.fullmatch(r"[0-9]{8}-[0-9]{6}-[0-9]{6}", f.name[len(prefix):])
+         and not f.is_symlink() and f.is_file()),
         key=lambda f: f.name,
         reverse=True,
     )
@@ -94,7 +97,16 @@ def prune_backups(path, keep=5):
         obsolete.unlink(missing_ok=True)
 
 
-def commit(plans):
+def sync_dir(folder):
+    if os.name == "posix":
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def commit(plans, confirm=None):
     prepared, changed = [], []
     try:
         for path, data, check, activate in plans:
@@ -124,7 +136,10 @@ def commit(plans):
             path, backup, candidate, activate = item
             os.replace(candidate, path)
             changed.append(item)
+            sync_dir(path.parent)
             activate()
+        if confirm is not None:
+            confirm()
     except Exception as error:
         failures = []
         for path, backup, candidate, activate in reversed(changed):
@@ -132,7 +147,11 @@ def commit(plans):
                 shutil.copy2(backup, candidate)
                 st = backup.stat()
                 os.chown(candidate, st.st_uid, st.st_gid)
+                if os.name == "posix":
+                    with candidate.open("rb") as restored:
+                        os.fsync(restored.fileno())
                 os.replace(candidate, path)
+                sync_dir(path.parent)
                 activate()
             except Exception:
                 failures.append(path.name)
@@ -149,21 +168,50 @@ def commit(plans):
             pass
 
 
-def write_policy_state(state_path, policy_hash, smartdns_applied, hysteria_applied):
-    version = 1
-    if state_path.is_file() and not state_path.is_symlink():
-        try:
-            prev = json.loads(state_path.read_text(encoding='utf-8'))
-            if isinstance(prev.get('version'), int) and prev['version'] >= 1:
-                version = prev['version'] + (0 if prev.get('policySha256') == policy_hash else 1)
-        except (OSError, ValueError):
-            pass
+def config_digest(path):
+    if path.is_symlink() or not path.is_file():
+        raise RuntimeError("Unexpected configuration path.")
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def read_policy_state(state_path):
+    if state_path.is_symlink():
+        raise RuntimeError("Unexpected policy receipt path.")
+    if state_path.exists():
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        if not isinstance(state, dict) or type(state.get("version")) is not int or state["version"] < 1:
+            raise RuntimeError("Invalid policy receipt.")
+        return state
+    return {}
+
+
+def confirmed_receipt(state, operation, smart, relay):
+    if not operation or state.get("operation") != operation or not state.get("smartdns"):
+        return {}
+    if state.get("smartConfig") != config_digest(smart):
+        return {}
+    if relay.is_symlink() or state.get("hysteria") != relay.exists():
+        return {}
+    run("systemctl", "is-active", "--quiet", "netbridge-smartdns.service")
+    if relay.exists():
+        if state.get("relayConfig") != config_digest(relay):
+            return {}
+        run("systemctl", "is-active", "--quiet", "netbridge-hysteria.service")
+    return {k: state[k] for k in ("version", "operation", "policySha256")}
+
+
+def write_policy_state(state_path, policy_hash, operation, smart, relay):
+    prev = read_policy_state(state_path)
+    version = prev.get("version", 0) + int(prev.get("policySha256") != policy_hash)
     record = {
         "version": version,
         "policySha256": policy_hash,
         "updatedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "smartdns": bool(smartdns_applied),
-        "hysteria": bool(hysteria_applied),
+        "smartdns": True,
+        "hysteria": relay.exists(),
+        "operation": operation,
+        "smartConfig": config_digest(smart),
+        "relayConfig": config_digest(relay) if relay.exists() else "",
     }
     fd, name = tempfile.mkstemp(prefix='.policy-state-', suffix='.json', dir=state_path.parent)
     tmp = Path(name)
@@ -175,6 +223,7 @@ def write_policy_state(state_path, policy_hash, smartdns_applied, hysteria_appli
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, state_path)
+        sync_dir(state_path.parent)
     finally:
         tmp.unlink(missing_ok=True)
     return record
@@ -200,22 +249,24 @@ def main():
     old = json.loads(p.read_text(encoding='utf-8'))
     if ipaddress.ip_address(new["endpoint"]) not in [ipaddress.ip_address(old[k]) for k in ("ipv4","ipv6") if old.get(k)]:
         raise SystemExit("SSH target does not advertise the configured relay IP.")
+    path = Path('/etc/netbridge-hysteria/config.json')
+    operation = "__PUBLISH_OPERATION__"
+    previous = read_policy_state(state_path)
     if new.get("queryOnly"):
-        state = {}
-        if state_path.is_file() and not state_path.is_symlink():
-            try:
-                state = json.loads(state_path.read_text(encoding='utf-8'))
-            except (OSError, ValueError):
-                state = {}
+        state = confirmed_receipt(previous, operation, p, path)
         print("NB-STATE " + json.dumps(state, separators=(',', ':')), flush=True)
         return
+    # An interrupted activation can leave new bytes on disk with an old
+    # running service. Re-activate changed files before signing off a retry.
+    smart_drift = previous.get("smartConfig") != config_digest(p)
     routes_changed, policy = compile_policy(old, new)
     plans = []
     run('systemctl', 'is-active', '--quiet', service)
-    if routes_changed:
+    if routes_changed or smart_drift:
         plans.append((p, old, lambda file: run(binary, '-rules', str(file), '-allow-plain-doh', '-publish', '-check'), lambda: reload_rules(service)))
 
-    path = Path('/etc/netbridge-hysteria/config.json')
+    if path.is_symlink():
+        raise RuntimeError('Unexpected Hysteria path.')
     if new['publishUdp'] and not path.is_file():
         raise SystemExit('Missing Hysteria configuration. No routes applied.')
     hysteria_present = path.exists()
@@ -223,10 +274,10 @@ def main():
         config = json.loads(path.read_text(encoding='utf-8'))
         saved = config["acl"]["rules"]
         rules = policy(saved)
-        if rules != saved:
+        run('systemctl', 'is-active', '--quiet', 'netbridge-hysteria.service')
+        if rules != saved or previous.get("relayConfig") != config_digest(path):
             config["acl"]["rules"] = rules
             relay_service = 'netbridge-hysteria.service'
-            run('systemctl', 'is-active', '--quiet', relay_service)
 
             def verify_relay(file):
                 out = run('/opt/netbridge-hysteria/hysteria', 'acl', 'test', '-c', str(file), '--proto', 'udp', '127.0.0.1:123')
@@ -244,9 +295,13 @@ def main():
                 raise RuntimeError('No Hysteria UDP listener after restart.')
 
             plans.append((path, config, verify_relay, restart_relay))
-    commit(plans)
     digest = hashlib.sha256(payload).hexdigest()
-    state = write_policy_state(state_path, digest, True, hysteria_present)
+    state = {}
+
+    def confirm():
+        state.update(write_policy_state(state_path, digest, operation, p, path))
+
+    commit(plans, confirm)
     print(f"NB-APPLIED {digest} {state['version']}", flush=True)
 
 

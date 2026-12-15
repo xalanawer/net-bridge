@@ -309,14 +309,14 @@ func extractPublicAFromChain(qname string, answers []dns.RR) (net.IP, uint32, bo
 
 // extractPublicAsFromChain preserves deterministic primary ordering (smallest
 // public IPv4 first for UDP stickiness) while retaining up to maxCachedIPs
-// alternate healthy addresses for client failover if the primary becomes unreachable.
+// alternate public addresses. Reachability is known only to the client.
 func extractPublicAsFromChain(qname string, answers []dns.RR) ([]net.IP, uint32, bool) {
 	target, ttl, ok := dnsutil.CanonicalTarget(qname, answers, maxCacheTTL)
 	if !ok {
 		return nil, 0, false
 	}
 
-	var found []net.IP
+	found := make([]net.IP, 0, maxCachedIPs)
 	for _, rr := range answers {
 		address, ok := rr.(*dns.A)
 		if !ok || address.Hdr.Class != dns.ClassINET || !strings.EqualFold(address.Hdr.Name, target) {
@@ -327,22 +327,25 @@ func extractPublicAsFromChain(qname string, answers []dns.RR) ([]net.IP, uint32,
 			continue
 		}
 		ttl = min(ttl, address.Hdr.Ttl)
-		found = append(found, append(net.IP(nil), ip...))
+		// Retain only the four smallest unique addresses, even if a large
+		// TCP response contains thousands of records. TTL still covers all.
+		pos, exists := slices.BinarySearchFunc(found, ip, func(a, b net.IP) int { return bytes.Compare(a, b) })
+		if exists || pos >= maxCachedIPs {
+			continue
+		}
+		if len(found) < maxCachedIPs {
+			found = append(found, nil)
+		}
+		copy(found[pos+1:], found[pos:])
+		found[pos] = ip
 	}
 	if len(found) == 0 {
 		return nil, 0, true
 	}
-	slices.SortFunc(found, func(a, b net.IP) int { return bytes.Compare(a, b) })
-	dedup := found[:0]
-	for _, ip := range found {
-		if len(dedup) == 0 || !bytes.Equal(dedup[len(dedup)-1], ip) {
-			dedup = append(dedup, ip)
-			if len(dedup) >= maxCachedIPs {
-				break
-			}
-		}
+	for i, ip := range found {
+		found[i] = slices.Clone(ip)
 	}
-	return dedup, ttl, true
+	return found, ttl, true
 }
 
 var reservedIPv4 = []netip.Prefix{

@@ -426,10 +426,11 @@ func (a *controller) serveGlobalAttempt(s *session, allowReusedRetry bool) (resu
 	// Decrypt DPAPI secrets in the interactive user's session so standard
 	// Windows accounts with over-the-shoulder UAC elevation work cleanly.
 	a.mu.Lock()
-	c := a.effectiveConfig(s.config)
+	snap, work, preset := s.config, a.work, a.preset
 	toolsDir := a.tools
 	rootWork := a.rootWork
 	a.mu.Unlock()
+	c := a.effectiveConfigFrom(snap, work, preset)
 	c.Transport = "global"
 	// Profile metadata is desktop-only and can otherwise crowd out the
 	// session settings in a bounded IPC frame.
@@ -568,8 +569,11 @@ func (a *controller) serveGlobalAttempt(s *session, allowReusedRetry bool) (resu
 					restoreProxy = restore
 					a.mu.Lock()
 					if s.Err() == nil {
+						s.config.localSecret = c.localSecret
 						a.state.Phase = "ready"
 						a.state.HealthWarning = reply.Message
+						a.state.CheckWarning, a.state.NetworkWarning = "", ""
+						a.state.Issue = false
 						if reply.Health != nil {
 							a.state.Health = *reply.Health
 						} else {
@@ -593,9 +597,9 @@ func (a *controller) serveGlobalAttempt(s *session, allowReusedRetry bool) (resu
 						a.beginSessionTrafficLocked(time.Now())
 						a.notifyLocked()
 					}
+					initialHealth := a.state.Health
 					a.mu.Unlock()
 					if trafficTicker == nil {
-						initialHealth := a.state.Health
 						go a.watchRelay(watchCtx, s, c, reply.Message, initialHealth)
 						trafficTicker = time.NewTicker(time.Second)
 						trafficC = trafficTicker.C

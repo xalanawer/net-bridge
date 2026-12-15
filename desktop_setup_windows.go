@@ -22,6 +22,7 @@ const (
 )
 
 type setupForm struct {
+	guestSummary                     string
 	reviewRoutes                     string
 	connectionOnly                   bool
 	reviewed                         string
@@ -417,10 +418,20 @@ func (d *desktop) drawShare(u *anyui.UI) {
 	}
 	if d.view.CanShare && d.draft.AccessID != "" {
 		uiHint(u, d.updateCopy("Общий ключ действует для всех его получателей. Персональный ключ можно отозвать отдельно. Ключи содержат пароль и списки доменов.", "A shared key is valid for everyone who receives it. Individual keys can be revoked separately. Keys contain credentials and routing lists."))
-		for _, act := range []string{"issue", "drop"} {
+		if d.setup.guestSummary != "" {
+			uiHint(u, d.updateCopy("Имя гостя и срок действия. Знак ∞ означает бессрочный ключ.", "Guest ID and expiry. ∞ means no expiry."))
+			u.TextArea("guest-list", &d.setup.guestSummary, "", anyui.FillWidth(), anyui.ReadOnly(true), anyui.Mono(), anyui.Height(100))
+		}
+		for _, act := range []string{"issue", "drop", "list-guests", "prune-expired"} {
 			label := d.updateCopy("Создать персональный ключ", "Create individual key")
 			if act == "drop" {
 				label = d.updateCopy("Отозвать персональный ключ", "Revoke individual key")
+			}
+			if act == "list-guests" {
+				label = d.updateCopy("Список гостей и сроки", "Guest list and expiration")
+			}
+			if act == "prune-expired" {
+				label = d.updateCopy("Отозвать просроченные ключи", "Revoke expired keys")
 			}
 			if uiButton(u, "guest-"+act, label, btnSecondary, false, anyui.FillWidth()) {
 				d.openSetup(pageRevoke)
@@ -711,6 +722,10 @@ func (d *desktop) drawHost(u *anyui.UI, page desktopPage, pending bool) {
 		uiStepBar(u, stepIdx, []string{tr.HostStepServer, tr.HostStepVerify})
 		if s.guestAction == "" {
 			uiPageHeader(u, tr.HostRevokeTitle, tr.HostRevokeSubtitle)
+		} else if s.guestAction == "list-guests" {
+			uiPageHeader(u, d.updateCopy("Список гостей", "Guest list"), d.updateCopy("Чтение через SSH без перезапуска реле.", "Read via SSH without restarting the relay."))
+		} else if s.guestAction == "prune-expired" {
+			uiPageHeader(u, d.updateCopy("Отозвать просроченные ключи", "Revoke expired keys"), d.updateCopy("Если есть просроченные ключи, реле перезапустится и прервёт соединения.", "Revoking expired keys restarts the relay and interrupts connections."))
 		} else {
 			label := d.updateCopy("Создать персональный ключ", "Create individual key")
 			if s.guestAction == "drop" {
@@ -724,7 +739,7 @@ func (d *desktop) drawHost(u *anyui.UI, page desktopPage, pending bool) {
 						uiField(u, "guest-days", d.updateCopy("Срок (дней, 0 = бессрочно)", "Valid days (0 = none)"), "30", &s.guestExpiresDays, anyui.Mono(), anyui.ReadOnly(pending))
 					}},
 					anyui.FlexItem{Weight: 1, Fn: func() {
-						uiField(u, "guest-mbps", d.updateCopy("Лимит Мбит/с (необязательно)", "Speed cap Mbps (optional)"), "", &s.guestMaxMbps, anyui.Mono(), anyui.ReadOnly(pending))
+						uiField(u, "guest-mbps", d.updateCopy("Лимит клиента, Мбит/с", "Client speed cap (Mbps)"), "", &s.guestMaxMbps, anyui.Mono(), anyui.ReadOnly(pending))
 					}},
 				)
 			}
@@ -793,6 +808,13 @@ func (d *desktop) drawHost(u *anyui.UI, page desktopPage, pending bool) {
 				label = d.updateCopy("Отозвать ключ", "Revoke key")
 			}
 			variant = btnDanger
+			if s.guestAction == "list-guests" {
+				variant = btnPrimary
+				label = d.updateCopy("Получить список", "Show guests")
+			}
+			if s.guestAction == "prune-expired" {
+				label = d.updateCopy("Отозвать просроченные ключи", "Revoke expired keys")
+			}
 		case pageRotateCert:
 			label = tr.HostRotateCertBtn
 			variant = btnPrimary
@@ -1104,18 +1126,21 @@ func (d *desktop) finishSetup() {
 		d.page = pageShare
 		if result.personal {
 			d.shareKey = result.personalKey
+			d.setup.guestSummary = result.guestSummary
 			d.controller.mu.Lock()
 			if d.controller.state.Setup.ID == result.ID {
 				d.controller.state.Setup.personalKey = ""
+				d.controller.state.Setup.guestSummary = ""
 			}
 			d.controller.mu.Unlock()
 			d.state.Setup.personalKey = ""
+			d.state.Setup.guestSummary = ""
 		} else {
 			d.generateShare()
 		}
 		if !d.setup.messageIsErr && shareMsg != "" {
 			d.setup.message = shareMsg
-			if strings.Contains(shareMsg, "не удалась") {
+			if result.unverified {
 				d.setup.messageIsErr = true
 			}
 		}

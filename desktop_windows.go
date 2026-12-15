@@ -227,10 +227,16 @@ func runDesktop(a *controller, profileOverride string, launchAtLogin bool) error
 					d.motion.setVisible(false)
 					d.signalVisibilityWake()
 				}
-				d.tray.onCloseRequest = func() bool {
+				d.tray.onInstallerClose = func() bool {
 					if d.hasUnsavedConfig() {
 						d.tray.show()
 						d.app.Dispatch(func() { d.protectDraft() })
+						return true
+					}
+					return false
+				}
+				d.tray.onCloseRequest = func() bool {
+					if d.tray.onInstallerClose() {
 						return true
 					}
 					if d.controller.status().CanStop {

@@ -361,8 +361,17 @@ def replace_private_json(path, value):
     replace_file(path, json.dumps(value, indent=2).encode(), 0o600)
 
 
+EXPIRY_SERVICE = "netbridge-guest-expiry.service"
+EXPIRY_TIMER = "netbridge-guest-expiry.timer"
+
+
+def expiry_files():
+    return (ROOT / "guest-expiry.py", SYSTEMD / EXPIRY_SERVICE, SYSTEMD / EXPIRY_TIMER)
+
+
 def artifact_paths():
     return (
+        *expiry_files(),
         *(ROOT / name for name in (*MANAGED_ROOT_FILES, "removal.json")),
         *(BIN / name for name in MANAGED_BIN_FILES),
         SYSTEMD / SERVICE, SYSTEMD / DNS_SERVICE,
@@ -529,12 +538,13 @@ def save_change(state):
     sync_directory(recovery_dir())
 
 
-def begin_change(endpoint, kind, active):
+def begin_change(endpoint, kind, active, *, scheduled=False):
     folder = recovery_dir()
     if folder.exists() or folder.is_symlink():
         raise RuntimeError("Recover the pending NetBridge operation first.")
     state = {
         "operationId": secrets.token_hex(8),
+        "scheduled": scheduled,
         "phase": "backed_up",
         "startedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "endpoint": endpoint,
@@ -619,6 +629,10 @@ def rollback_change():
     else:
         saved = []
         backup_count = len(state.get("backups") or ())
+        if kind == "accounts" and backup_count == 2:
+            files = [ROOT / "config.json", ROOT / "guests.json"]
+        if backup_count != len(files) and not (kind == "accounts" and backup_count == 1):
+            raise RuntimeError("Incomplete backup inventory.")
         for i, path in enumerate(files[:backup_count]):
             src = recovery_dir() / str(i)
             mode, digest = state["backups"][i]
@@ -717,15 +731,96 @@ def reinstall(request):
         return result
 
 
+def expiry_units():
+    return (b"""# Managed by NetBridge guest expiry
+[Unit]
+Description=Expire NetBridge guest credentials
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /etc/netbridge-selfhost/guest-expiry.py --expire-guests
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
+""", b"""# Managed by NetBridge guest expiry
+[Unit]
+Description=Check NetBridge guest expiry every minute
+[Timer]
+OnCalendar=minutely
+AccuracySec=5s
+Persistent=true
+[Install]
+WantedBy=timers.target
+""")
+
+
+def ensure_guest_expiry(request):
+    # The unexpanded module is sent separately. Never persist an SSH request.
+    source = base64.b64decode(request.get("expiryWorker", ""), validate=True)
+    if not source or b"__NETBRIDGE_" + b"REQUEST__" not in source:
+        raise RuntimeError("Missing credential-free expiry worker.")
+    paths = expiry_files()
+    contents = (source, *expiry_units())
+    for path, data in zip(paths, contents):
+        if path.exists() and path.read_bytes() != data:
+            if path != paths[0] or not path.read_bytes().startswith(b"# Managed by NetBridge guest expiry\n"):
+                raise RuntimeError("Unmanaged file at guest expiry path.")
+    replace_file(paths[0], b"# Managed by NetBridge guest expiry\n" + source, 0o600)
+    for path, data in zip(paths[1:], contents[1:]):
+        if not path.exists():
+            replace_file(path, data, 0o644)
+    sync_directory(ROOT)
+    sync_directory(SYSTEMD)
+    command("systemctl", "daemon-reload")
+    command("systemctl", "enable", "--now", EXPIRY_TIMER)
+    command("systemctl", "is-active", "--quiet", EXPIRY_TIMER)
+
+
+def remove_guest_expiry():
+    paths = expiry_files()
+    for path in paths:
+        if path.exists() and not path.read_bytes().startswith(b"# Managed by NetBridge guest expiry\n"):
+            raise RuntimeError("Unmanaged file at guest expiry path.")
+    if paths[2].exists():
+        command("systemctl", "disable", "--now", EXPIRY_TIMER)
+    for path in paths:
+        path.unlink(missing_ok=True)
+
+
+def expire_local_guests():
+    check_managed_paths()
+    if (ROOT / "removal.json").exists():
+        return
+    state = pending_change()
+    if state:
+        if state.get("kind") != "accounts" or not state.get("scheduled"):
+            raise RuntimeError("An operator transaction needs recovery.")
+        rollback_change()
+    now = datetime.now(timezone.utc)
+    if not any((exp := parse_iso_utc(info.get("expiresAt"))) and exp <= now
+               for info in load_guests_meta().values()):
+        return
+    ip = (ROOT / "public-ip").read_text().strip()
+    config = json.loads((ROOT / "config.json").read_text())
+    port = int(config["listen"].rsplit(":", 1)[1])
+    revoke_friend({"action": "prune-expired", "ip": ip, "port": port,
+                   "certificateSha256": hashlib.sha256((ROOT / "server.crt").read_bytes()).hexdigest()},
+                  scheduled=True)
+
+
 def load_guests_meta():
     path = ROOT / "guests.json"
     if not path.is_file():
         return {}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or any(
+            not name.startswith("guest-") or not isinstance(info, dict) or
+            (info.get("expiresAt") and parse_iso_utc(info["expiresAt"]) is None)
+            for name, info in data.items()):
+        raise RuntimeError("Invalid NetBridge guest metadata. Restore the private backup.")
+    return data
 
 
 def parse_iso_utc(raw):
@@ -786,7 +881,7 @@ def list_guests(request):
     return {"guests": entries}
 
 
-def revoke_friend(request):
+def revoke_friend(request, *, scheduled=False):
     endpoint = managed_endpoint(request)
     if (ROOT / "removal.json").exists():
         raise RuntimeError("Finish removing the current NetBridge installation first.")
@@ -822,6 +917,7 @@ def revoke_friend(request):
                 raise RuntimeError("Invalid guest bandwidth limit.")
             changes[name] = secrets.token_urlsafe(27)
             if raw_days > 0:
+                ensure_guest_expiry(request)
                 expires_at = (now + timedelta(days=raw_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
             guests_meta[name] = {
                 "createdAt": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -829,8 +925,8 @@ def revoke_friend(request):
                 "maxUpMbps": max_up,
                 "maxDownMbps": max_down,
             }
-        elif name in changes:
-            del changes[name]
+        elif name in changes or name in pruned:
+            changes.pop(name, None)
             guests_meta.pop(name, None)
         else:
             raise RuntimeError("Guest not found.")
@@ -838,7 +934,13 @@ def revoke_friend(request):
         changes["friend"] = secrets.token_urlsafe(27)
     config_path = ROOT / "config.json"
     guests_path = ROOT / "guests.json"
-    state = begin_change(endpoint, "accounts", [SERVICE])
+    was_active = True
+    if scheduled:
+        status = command("systemctl", "is-active", SERVICE, check=False)
+        if status.returncode != 0 and status.stdout.strip() not in ("inactive", "failed"):
+            raise RuntimeError("Cannot establish NetBridge service state.")
+        was_active = status.returncode == 0
+    state = begin_change(endpoint, "accounts", [SERVICE] if was_active else [], scheduled=scheduled)
     try:
         state["phase"] = "applying"
         save_change(state)
@@ -848,7 +950,8 @@ def revoke_friend(request):
         sync_directory(ROOT)
         state["phase"] = "activating"
         save_change(state)
-        command("systemctl", "restart", SERVICE)
+        if was_active:
+            command("systemctl", "restart", SERVICE)
     except Exception:
         rollback_change()
         raise
@@ -856,7 +959,8 @@ def revoke_friend(request):
     # to the revoked credential if readiness probing is slow.
     complete_change()
     if action == "prune-expired":
-        wait_ready(endpoint["port"])
+        if was_active:
+            wait_ready(endpoint["port"])
         return {"pruned": pruned}
     result = installed_profile(endpoint["ip"], endpoint["port"])
     if action == "issue":
@@ -1120,6 +1224,7 @@ def remove_selfhost(request):
         if ROOT.is_dir():
             replace_private_json(marker, removal)
 
+    remove_guest_expiry()
     if (SYSTEMD / SERVICE).exists():
         command("systemctl", "disable", "--now", SERVICE)
     if (SYSTEMD / DNS_SERVICE).exists():
@@ -1281,6 +1386,14 @@ def main():
         # Survive an SSH disconnect while committing or rolling back a server transaction.
         signal.signal(signal.SIGHUP, signal.SIG_IGN)
     require_root()
+    if sys.argv[1:] == ["--expire-guests"]:
+        with open(LOCK_PATH, "a", encoding="ascii") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return
+            expire_local_guests()
+        return
     request = json.loads(base64.b64decode("__NETBRIDGE_REQUEST__"))
     os.umask(0o022)
     with open(LOCK_PATH, "a", encoding="ascii") as lock:
