@@ -5,10 +5,10 @@
   "metadata": {
     "component": {
       "type": "application",
-      "bom-ref": "pkg:golang/github.com/xalanawer/net-bridge@0.2.8",
+      "bom-ref": "pkg:golang/github.com/xalanawer/net-bridge@0.1.0",
       "name": "NetBridge",
-      "version": "0.2.8",
-      "purl": "pkg:golang/github.com/xalanawer/net-bridge@0.2.8",
+      "version": "0.1.0",
+      "purl": "pkg:golang/github.com/xalanawer/net-bridge@0.1.0",
       "description": "Selective routing, encrypted DNS, and Self-Hosted relay client and server suite",
       "licenses": [
         {
@@ -316,7 +316,7 @@
   ],
   "dependencies": [
     {
-      "ref": "pkg:golang/github.com/xalanawer/net-bridge@0.2.8",
+      "ref": "pkg:golang/github.com/xalanawer/net-bridge@0.1.0",
       "dependsOn": [
         "pkg:golang/github.com/kirpicheff/anyui@v0.8.21",
         "pkg:golang/github.com/miekg/dns@v1.1.74",

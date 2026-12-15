@@ -4,6 +4,15 @@ All notable changes to NetBridge are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0] - 2026-12-15
+
+Initial Windows public release (`NetBridge-0.1.0-win-x64-setup.exe` and `NetBridge-0.1.0-win-x64.zip`).
+
+- **Client performance & low-latency TUN:** in-RAM FakeIP (`store_fakeip: false`, eliminating ~12 ms synchronous disk fsync per new subdomain), `rewrite_ttl: 60`, FakeIP TCP fast-path routing before `sniff`, tightened `sniff` timeout (`50ms`), `MTU = 1380`, and 3-session Hysteria 2 QUIC `urltest` (`tolerance: 15ms`, `up_mbps: 100`, `down_mbps: 300`, default UDP/9443).
+- **Self-Hosted VPS provisioning:** embedded installer (`server/selfhost/install.py`) with Hysteria 2 `v2.14.0` (`fastOpen: true`, 16 MB/32 MB QUIC receive windows), AdGuard `dnsproxy v0.87.1` (`--upstream-mode=parallel` with Cloudflare + Quad9 unfiltered DoH, `--http3`, `--ipv6-disabled`, `--cache-min-ttl=60`, `--cache-optimistic`), automated kernel `BBR + fq` and 16 MB UDP/TCP buffer tuning, strict IPv4-only ACL, and hardened `DynamicUser=yes` systemd units.
+- **Full VPS optimizations:** `sync.Pool` copy buffers and `TCP_NODELAY` in `server/smartdns/sni.go`, plus parallel HTTP/3 caching in `netbridge-dns-cache.service`.
+- **Windows-only release assets:** publishes Windows portable ZIP, Inno Setup installer, CycloneDX SBOM, and `SHA256SUMS.txt` (Linux server tarballs omitted from releases for now).
+
 ## [0.2.8] - 2026-12-15
 
 - Added universal 3-session Hysteria 2 QUIC path selection (`urltest`, `3 s` TLS handshake timeout, `90 s` periodic health checks, `interrupt_exist_connections: false`, plus startup proxy verification) for all Self-Hosted profiles so blackholed or degraded UDP 5-tuple flows never stall multiplexed TCP streams.

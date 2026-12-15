@@ -96,7 +96,7 @@ jobs:
           Remove-Item Env:CGO_ENABLED -ErrorAction SilentlyContinue
           go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 .
           if ($LASTEXITCODE -ne 0) { throw 'Client dependency scan failed.' }
-          ./scripts/build.ps1 -Configuration Release -Version $ver -Commit $shortSha -BuildServer -SkipTests -OutDir dist
+          ./scripts/build.ps1 -Configuration Release -Version $ver -Commit $shortSha -SkipTests -OutDir dist
           $cliVer = (& ./dist/NetBridge.exe --version | Out-String).Trim()
           Write-Host "Version output: $cliVer"
           if ($cliVer -notmatch [regex]::Escape("NetBridge $ver")) { throw "Unexpected --version output: $cliVer" }
@@ -133,8 +133,6 @@ jobs:
           $releaseFiles = @(
             "NetBridge-$ver-win-x64.zip"
             "NetBridge-$ver-win-x64-setup.exe"
-            "netbridge-smartdns-$ver-linux-amd64.tar.gz"
-            "netbridge-hysteria-dns-$ver-linux-amd64.tar.gz"
             'sbom.cdx.json'
           )
           $lines = foreach ($name in $releaseFiles) {
@@ -151,8 +149,6 @@ jobs:
           path: |
             dist/NetBridge-*.zip
             dist/NetBridge-*-setup.exe
-            dist/netbridge-smartdns-*-linux-amd64.tar.gz
-            dist/netbridge-hysteria-dns-*-linux-amd64.tar.gz
             dist/sbom.cdx.json
             dist/SHA256SUMS.txt
           if-no-files-found: error
@@ -182,8 +178,6 @@ jobs:
           subject-path: |
             release-assets/NetBridge-*.zip
             release-assets/NetBridge-*-setup.exe
-            release-assets/netbridge-smartdns-*-linux-amd64.tar.gz
-            release-assets/netbridge-hysteria-dns-*-linux-amd64.tar.gz
             release-assets/sbom.cdx.json
             release-assets/SHA256SUMS.txt
 

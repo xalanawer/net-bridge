@@ -122,11 +122,11 @@ Before installation, NetBridge verifies the Ed25519 signature with its embedded 
 Requires Go `1.27.5` (matching [go.mod](../go.mod)) on Windows `x64`.
 
 ```powershell
-# Release Portable ZIP (with official wintun.dll) + Linux server tarballs + SHA256SUMS.txt into dist/
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.2.8 -BuildServer
+# Release Portable ZIP (with official wintun.dll) + SHA256SUMS.txt into dist/
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.1.0
 
 # Debug build
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.2.8
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.1.0
 ```
 
 See [BUILD.md](BUILD.md) for Inno Setup installer compilation, cross-compiling Linux server binaries, and running tests.
