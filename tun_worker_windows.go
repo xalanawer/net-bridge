@@ -45,17 +45,25 @@ type tunCommand struct {
 }
 
 type tunStartRequest struct {
-	Config     config           `json:"config"`
-	UDP        *hysteriaProfile `json:"udp,omitempty"`
-	DiscordUDP *hysteriaProfile `json:"discordUdp,omitempty"`
-	Access     *managedAccess   `json:"access,omitempty"`
-	ToolsDir   string           `json:"toolsDir"`
+	Config       config           `json:"config"`
+	UDP          *hysteriaProfile `json:"udp,omitempty"`
+	DiscordUDP   *hysteriaProfile `json:"discordUdp,omitempty"`
+	Access       *managedAccess   `json:"access,omitempty"`
+	BackupAccess *managedAccess   `json:"backupAccess,omitempty"`
+	LocalSecret  string
+	ToolsDir     string `json:"toolsDir"`
 }
 
 type tunReply struct {
 	Event     string
 	Message   string
-	Retryable bool `json:",omitempty"`
+	Retryable bool              `json:",omitempty"`
+	Health    *connectionHealth `json:"health,omitempty"`
+}
+
+type tunReadySignal struct {
+	Warning string
+	Health  connectionHealth
 }
 
 // Only a cleanly torn-down, previously ready sing-box session is retryable.
@@ -447,12 +455,17 @@ func (a *controller) serveGlobalAttempt(s *session, allowReusedRetry bool) (resu
 		}
 	}()
 
+	if c.LockLocalProxy {
+		c.localSecret = newAccessID()
+	}
 	startReq := &tunStartRequest{
-		Config:     c,
-		UDP:        c.UDP,
-		DiscordUDP: c.DiscordUDP,
-		Access:     c.Access,
-		ToolsDir:   toolsDir,
+		LocalSecret:  c.localSecret,
+		Config:       c,
+		UDP:          c.UDP,
+		DiscordUDP:   c.DiscordUDP,
+		Access:       c.Access,
+		BackupAccess: c.BackupAccess,
+		ToolsDir:     toolsDir,
 	}
 	if err := worker.send(tunCommand{Command: "start", Start: startReq}); err != nil {
 		if reused && allowReusedRetry && !s.recovering && s.Err() == nil {
@@ -481,6 +494,8 @@ func (a *controller) serveGlobalAttempt(s *session, allowReusedRetry bool) (resu
 	stopping := false
 	connected := false
 	var proxyErr error
+	watchCtx, stopHealth := context.WithCancel(s.Context)
+	defer stopHealth()
 	for {
 		select {
 		case <-trafficC:
@@ -534,7 +549,11 @@ func (a *controller) serveGlobalAttempt(s *session, allowReusedRetry bool) (resu
 					connected = true
 					timer.Stop()
 					deadline = nil
-					restore, err := suspendSystemProxy(rootWork)
+					restore := func() error { return nil }
+					var err error
+					if !c.KeepSystemProxy {
+						restore, err = suspendSystemProxy(rootWork)
+					}
 					if err != nil {
 						proxyErr = fmt.Errorf("не удалось временно отключить системный прокси: %w", err)
 						stopping = true
@@ -550,17 +569,34 @@ func (a *controller) serveGlobalAttempt(s *session, allowReusedRetry bool) (resu
 					a.mu.Lock()
 					if s.Err() == nil {
 						a.state.Phase = "ready"
+						a.state.HealthWarning = reply.Message
+						if reply.Health != nil {
+							a.state.Health = *reply.Health
+						} else {
+							a.state.Health = connectionHealth{Adapter: healthOK, TCP: healthOK, VPS: healthOK}
+							if c.UDPEnabled {
+								a.state.Health.UDP = healthUnknown
+							} else {
+								a.state.Health.UDP = healthDisabled
+							}
+						}
 						a.state.MessageKind = msgKindSuccess
 						a.state.Message = "Глобальный режим Windows включён"
-						if reply.Message != "" {
+						if reply.Message != "" || a.state.Health.degraded() {
 							a.state.MessageKind = msgKindWarning
-							a.state.Message += ". " + reply.Message
+							a.state.Issue = true
+							a.state.NoticeSeq++
+							if reply.Message != "" {
+								a.state.Message += ". " + reply.Message
+							}
 						}
 						a.beginSessionTrafficLocked(time.Now())
 						a.notifyLocked()
 					}
 					a.mu.Unlock()
 					if trafficTicker == nil {
+						initialHealth := a.state.Health
+						go a.watchRelay(watchCtx, s, c, reply.Message, initialHealth)
 						trafficTicker = time.NewTicker(time.Second)
 						trafficC = trafficTicker.C
 					}
@@ -665,7 +701,7 @@ func runTunWorker(id string, parentPID uint32) error {
 	if err := send("ready", ""); err != nil {
 		return err
 	}
-	ready := make(chan string)
+	ready := make(chan tunReadySignal)
 	var stop context.CancelFunc
 	var done <-chan error
 	defer func() {
@@ -710,9 +746,9 @@ func runTunWorker(id string, parentPID uint32) error {
 					result := make(chan error, 1)
 					done = result
 					go func() {
-						result <- runTunSession(active, req, runtimeDir, stateDir, func(message string) {
+						result <- runTunSession(active, req, runtimeDir, stateDir, func(message string, health connectionHealth) {
 							select {
-							case ready <- message:
+							case ready <- tunReadySignal{Warning: message, Health: health}:
 							case <-active.Done():
 							}
 						})
@@ -723,8 +759,9 @@ func runTunWorker(id string, parentPID uint32) error {
 					stop()
 				}
 			}
-		case warning := <-ready:
-			if err := send("connected", warning); err != nil {
+		case sig := <-ready:
+			h := sig.Health
+			if err := writeReply(tunReply{Event: "connected", Message: sig.Warning, Health: &h}); err != nil {
 				return err
 			}
 		case err := <-done:

@@ -3,7 +3,7 @@ param(
     [ValidateSet('Release', 'Debug')]
     [string]$Configuration = 'Release',
     [ValidatePattern('^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$')]
-    [string]$Version = '0.1.0',
+    [string]$Version = '0.2.0',
     [ValidatePattern('^[0-9A-Za-z._-]*$')]
     [string]$Commit = '',
     [string]$OutDir = '',
@@ -154,6 +154,7 @@ try {
         if ($null -eq $prevCgo) { Remove-Item Env:CGO_ENABLED -ErrorAction SilentlyContinue } else { $env:CGO_ENABLED = $prevCgo }
     }
 
+    if ($Configuration -eq 'Release') { & "$PSScriptRoot/SignArtifact.ps1" -Path $exe }
     if ($InPlace -and $Configuration -eq 'Release') {
         Copy-Item -LiteralPath $exe -Destination (Join-Path $root 'NetBridge.exe') -Force
     }
@@ -254,6 +255,7 @@ try {
         $fileVersion = ($Version -split '[-+]', 2)[0] + '.0'
         & $iscc '/Q' "/DAppVersion=$Version" "/DAppFileVersion=$fileVersion" "/DDistDir=$OutDir" "/DAnyUIDir=$anyUI" "/DWintunDir=$wintunDir" (Join-Path $PSScriptRoot 'installer.iss')
         if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
+        & "$PSScriptRoot/SignArtifact.ps1" -Path (Join-Path $OutDir "NetBridge-$Version-win-x64-setup.exe")
         $artifacts.Add((Join-Path $OutDir "NetBridge-$Version-win-x64-setup.exe"))
     }
 

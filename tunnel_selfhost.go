@@ -12,15 +12,17 @@ import (
 
 const selfHostDNSTag = "relay-dns"
 const selfHostSessionCount = 3
+const selfHostBackupSessionCount = 2
 
 // Each Hysteria outbound owns an independent QUIC session on its own UDP
 // socket. Some uplinks/NATs blackhole or throttle individual UDP 5-tuples,
 // so running multiple candidate sessions under URLTest avoids stalling every
-// multiplexed TCP stream behind a single degraded socket.
-func selfHostPaths(relay map[string]any) (outbounds, probes []map[string]any) {
+// multiplexed TCP stream behind a single degraded socket. When an independent
+// backup VPS is configured, its candidate sessions are included for failover.
+func selfHostPaths(relay map[string]any, backupRelay map[string]any) (outbounds, probes []map[string]any) {
 	type fields = map[string]any
 	outbounds = []fields{{"type": "direct", "tag": "direct"}}
-	tags := make([]string, 0, selfHostSessionCount)
+	tags := make([]string, 0, selfHostSessionCount+selfHostBackupSessionCount)
 	for i := range selfHostSessionCount {
 		tag := selfHostOutboundTag + "-" + strconv.Itoa(i+1)
 		path := maps.Clone(relay)
@@ -42,6 +44,18 @@ func selfHostPaths(relay map[string]any) (outbounds, probes []map[string]any) {
 			"action":         "route", "outbound": tag,
 		})
 	}
+	if backupRelay != nil {
+		for i := range selfHostBackupSessionCount {
+			tag := selfHostOutboundTag + "-backup-" + strconv.Itoa(i+1)
+			path := maps.Clone(backupRelay)
+			path["tag"] = tag
+			tls := maps.Clone(backupRelay["tls"].(fields))
+			tls["handshake_timeout"] = "3s"
+			path["tls"] = tls
+			outbounds = append(outbounds, path)
+			tags = append(tags, tag)
+		}
+	}
 	return append(outbounds, fields{
 		"type": "urltest", "tag": selfHostOutboundTag, "outbounds": tags,
 		"url": connectivityCheckURL, "interval": "90s", "tolerance": 15,
@@ -53,9 +67,20 @@ func (c config) selfHostedTunnelConfig(probePort int, ipv6 bool, antigravityPort
 	if c.Access == nil {
 		return nil, errors.New("импортируйте ключ NetBridge заново")
 	}
-	relay, err := hysteriaOutbound(&c.Access.Server, selfHostOutboundTag)
+	relay, err := c.relayOutbound(&c.Access.Server, selfHostOutboundTag)
 	if err != nil {
 		return nil, err
+	}
+	// Enforce owner-assigned guest bandwidth ceilings when present in the key.
+	if c.Access.MaxUpMbps > 0 {
+		if cur, ok := relay["up_mbps"].(int); !ok || cur > c.Access.MaxUpMbps {
+			relay["up_mbps"] = c.Access.MaxUpMbps
+		}
+	}
+	if c.Access.MaxDownMbps > 0 {
+		if cur, ok := relay["down_mbps"].(int); !ok || cur > c.Access.MaxDownMbps {
+			relay["down_mbps"] = c.Access.MaxDownMbps
+		}
 	}
 	delete(relay, "network")
 	var (
@@ -70,7 +95,28 @@ func (c config) selfHostedTunnelConfig(probePort int, ipv6 bool, antigravityPort
 		relay["tls"] = tls
 		outbounds = []map[string]any{{"type": "direct", "tag": "direct"}, relay}
 	} else {
-		outbounds, pathRules = selfHostPaths(relay)
+		var backupRelay map[string]any
+		if c.BackupAccess != nil && (c.BackupAccess.Server.Server != c.Access.Server.Server || c.BackupAccess.Server.Port != c.Access.Server.Port) {
+			if b, bErr := c.relayOutbound(&c.BackupAccess.Server, selfHostOutboundTag+"-backup"); bErr == nil {
+				if c.BackupAccess.MaxUpMbps > 0 {
+					if cur, ok := b["up_mbps"].(int); !ok || cur > c.BackupAccess.MaxUpMbps {
+						b["up_mbps"] = c.BackupAccess.MaxUpMbps
+					}
+				}
+				if c.BackupAccess.MaxDownMbps > 0 {
+					if cur, ok := b["down_mbps"].(int); !ok || cur > c.BackupAccess.MaxDownMbps {
+						b["down_mbps"] = c.BackupAccess.MaxDownMbps
+					}
+				}
+				delete(b, "network")
+				backupRelay = b
+			}
+		}
+		outbounds, pathRules = selfHostPaths(relay, backupRelay)
+	}
+	customProcesses, customCIDRs, err := c.validatedCustomRoutes()
+	if err != nil {
+		return nil, err
 	}
 	dnsDomains, err := domainRules(c.DNSDomains)
 	if err != nil {
@@ -115,15 +161,17 @@ func (c config) selfHostedTunnelConfig(probePort int, ipv6 bool, antigravityPort
 		fields{"ip_cidr": lanBypassCIDRs, "action": "route", "outbound": "direct"},
 	)
 	if hasSelected {
-		// Fast-path FakeIP-resolved TCP before sniff so proxied TCP starts dialing
-		// immediately on SYN without buffering ClientHello; DoH-bypassed raw-IP
-		// connections and UDP/443 QUIC still fall through to sniff below.
+		// Fast-path FakeIP-resolved TCP and disabled-HTTP/3 UDP/443 before sniff
+		// so proxied TCP dials immediately on SYN and FakeIP QUIC rejects on the
+		// first packet without waiting for fragmented PQ ClientHello reassembly.
 		routeRules = append(routeRules,
 			fields{"rule_set": []string{ruleSetSelected}, "network": "tcp", "action": "route", "outbound": selfHostOutboundTag})
+		if c.UDPEnabled && !c.HTTP3Enabled {
+			routeRules = append(routeRules,
+				fields{"rule_set": []string{ruleSetSelected}, "network": "udp", "port": 443, "action": "reject", "no_drop": true})
+		}
 	}
-	routeRules = append(routeRules,
-		fields{"port": []int{80, 443, 8080, 8443}, "action": "sniff", "sniffer": []string{"tls", "http", "quic"}, "timeout": "50ms"},
-	)
+	routeRules = append(routeRules, fields{"ip_cidr": fakeIPRejectCIDRs, "action": "reject", "no_drop": true}, c.sniffRule())
 	if hasSelected {
 		dnsRules = append(dnsRules,
 			fields{"rule_set": []string{ruleSetSelected}, "query_type": "A", "action": "route", "server": "selected", "rewrite_ttl": 60},
@@ -131,17 +179,31 @@ func (c config) selfHostedTunnelConfig(probePort int, ipv6 bool, antigravityPort
 			fields{"rule_set": []string{ruleSetSelected}, "action": "route", "server": selfHostDNSTag},
 		)
 		if c.UDPEnabled && !c.HTTP3Enabled {
+			// Reject UDP/443 for selected domains regardless of QUIC sniffing so ECH/unrecognized QUIC falls back to TCP/443.
 			routeRules = append(routeRules, fields{"rule_set": []string{ruleSetSelected}, "network": "udp", "port": 443,
-				"protocol": "quic", "action": "reject", "no_drop": true})
+				"action": "reject", "no_drop": true})
 		}
 	}
 	if c.UDPEnabled && hasDiscordDomain(selected) {
 		routeRules = append(routeRules, udpRule(fields{"process_name": discordProcesses}))
 	}
+	if len(customProcesses) > 0 {
+		routeRules = append(routeRules,
+			udpRule(fields{"process_name": customProcesses}),
+			fields{"process_name": customProcesses, "network": "tcp", "action": "route", "outbound": selfHostOutboundTag})
+	}
+	if len(customCIDRs) > 0 {
+		routeRules = append(routeRules,
+			udpRule(fields{"ip_cidr": customCIDRs}),
+			fields{"ip_cidr": customCIDRs, "network": "tcp", "action": "route", "outbound": selfHostOutboundTag})
+	}
 	if hasSelected {
 		routeRules = append(routeRules,
 			udpRule(fields{"rule_set": []string{ruleSetSelected}}),
 			fields{"rule_set": []string{ruleSetSelected}, "network": "tcp", "action": "route", "outbound": selfHostOutboundTag})
+		if c.StrictSelected {
+			routeRules = append(routeRules, fields{"rule_set": []string{ruleSetSelected}, "action": "reject", "no_drop": true})
+		}
 	}
 	if hasTelegramDomain(selected) {
 		v4Networks, v6Networks := telegramSplitCIDRs()
@@ -156,7 +218,6 @@ func (c config) selfHostedTunnelConfig(probePort int, ipv6 bool, antigravityPort
 			routeRules = append([]fields{{"ip_cidr": v6Networks, "action": "reject", "no_drop": true}}, routeRules...)
 		}
 	}
-	routeRules = append(routeRules, fields{"ip_cidr": fakeIPRejectCIDRs, "action": "reject", "no_drop": true})
 
 	inbounds := c.tunnelInbounds()
 	inbounds, routeRules = antigravityProxyRules(inbounds, routeRules, antigravityPort,
@@ -174,6 +235,9 @@ func (c config) selfHostedTunnelConfig(probePort int, ipv6 bool, antigravityPort
 	if probePort != 0 {
 		finalDNS = selfHostDNSTag
 		inbounds = []fields{{"type": "mixed", "listen": "127.0.0.1", "listen_port": probePort}}
+		if c.localSecret != "" {
+			inbounds[0]["users"] = []map[string]string{{"username": "netbridge", "password": c.localSecret}}
+		}
 		routes = fields{"final": selfHostOutboundTag, "default_domain_resolver": finalDNS, "rules": []fields{
 			{"action": "resolve", "server": finalDNS, "strategy": "ipv4_only"},
 			udpRule(fields{}),
@@ -184,7 +248,7 @@ func (c config) selfHostedTunnelConfig(probePort int, ipv6 bool, antigravityPort
 		"log": fields{"level": "error"}, "inbounds": inbounds,
 		"dns": tunnelDNS([]fields{
 			{"type": "tcp", "tag": selfHostDNSTag, "server": "127.0.0.1", "server_port": selfHostDNSPort, "detour": selfHostOutboundTag},
-			{"type": "fakeip", "tag": "selected", "inet4_range": fakeIPv4},
+			{"type": "fakeip", "tag": "selected", "inet4_range": c.pool4()},
 		}, dnsRules, ipv6, finalDNS),
 		"outbounds": outbounds,
 		"route":     routes,

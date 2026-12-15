@@ -63,7 +63,9 @@ func (l *eventLog) recordState(state dashboard, tr *uiStrings, lang string) {
 		l.lastPhase = state.Phase
 		switch state.Phase {
 		case "ready":
-			l.add(anyui.LogInfo, tr.LogEventConnected)
+			if state.HealthWarning == "" {
+				l.add(anyui.LogInfo, tr.LogEventConnected)
+			}
 		case "error":
 			msg := localizeBackendMessage(lang, state.Message)
 			if msg == "" {

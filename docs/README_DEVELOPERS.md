@@ -123,10 +123,10 @@ flowchart TD
 
 ```powershell
 # Сборка Release Portable ZIP (с официальным wintun.dll) + SHA256SUMS.txt в каталог dist/
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.1.0
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.2.0
 
 # Отладочная сборка (Debug)
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.1.0
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.2.0
 ```
 
 Подробнее о сборке, Inno Setup и тестировании: [docs/BUILD.md](docs/BUILD.md).

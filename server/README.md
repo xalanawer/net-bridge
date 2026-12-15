@@ -18,7 +18,7 @@ flowchart LR
 
 | Служба | Слушатель по умолчанию | Назначение |
 | --- | --- | --- |
-| `netbridge-dns-cache.service` | `127.0.0.1:18054`, TCP и UDP | Кэш AdGuard `dnsproxy` (`--cache-min-ttl=60 --cache-optimistic --http3 --upstream-mode=parallel`), Cloudflare (`1.1.1.1`) и нефильтрующий Quad9 (`9.9.9.10`, fallback `dns10.quad9.net`) по DoH/HTTP3 |
+| `netbridge-dns-cache.service` | `127.0.0.1:18054`, TCP и UDP | Кэш AdGuard `dnsproxy` (`--cache-optimistic --http3`), Cloudflare (`1.1.1.1`) с fallback на нефильтрующий Quad9 (`9.9.9.10`, `dns10.quad9.net`) по DoH/HTTP3 |
 | `netbridge-smartdns.service` | `127.0.0.1:18053`, TCP | Внутренний HTTP backend DoH, GET и POST |
 | `netbridge-smartdns.service` | `127.0.0.1:18443`, TCP | TLS passthrough по разрешённому SNI |
 

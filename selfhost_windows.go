@@ -27,15 +27,20 @@ const (
 )
 
 type selfHostRequest struct {
-	IP          string `json:"ip"`
-	SSHPort     int    `json:"sshPort"`
-	RelayPort   int    `json:"relayPort"`
-	User        string `json:"user"`
-	Password    string `json:"password"`
-	PrivateKey  string `json:"privateKey"`
-	Passphrase  string `json:"passphrase"`
-	Fingerprint string `json:"fingerprint"`
-	Confirm     string `json:"confirm"`
+	GuestAction, Guest string
+	GuestExpiresDays   int
+	GuestMaxUpMbps     int
+	GuestMaxDownMbps   int
+	OpenFirewall       bool
+	IP                 string `json:"ip"`
+	SSHPort            int    `json:"sshPort"`
+	RelayPort          int    `json:"relayPort"`
+	User               string `json:"user"`
+	Password           string `json:"password"`
+	PrivateKey         string `json:"privateKey"`
+	Passphrase         string `json:"passphrase"`
+	Fingerprint        string `json:"fingerprint"`
+	Confirm            string `json:"confirm"`
 }
 
 func (request selfHostRequest) address() (string, error) {
@@ -89,6 +94,7 @@ type selfHostProfiles struct {
 	Friend              hysteriaProfile `json:"friend"`
 	ManualFirewall      bool            `json:"manualFirewall"`
 	CertificateNotAfter string          `json:"certificateNotAfter,omitempty"`
+	ExpiresAt           string          `json:"expiresAt,omitempty"`
 }
 
 type selfHostInstallation struct {
@@ -133,10 +139,10 @@ func readSelfHostInstallation(request selfHostRequest, response []byte) (selfHos
 	}
 	var installed selfHostInstallation
 	if json.Unmarshal(extractFramedJSON(response), &installed) != nil || installed.IP != ip ||
-		(installed.Kind != "new" && installed.Kind != "legacy" && installed.Kind != "managed") {
+		(installed.Kind != "new" && installed.Kind != "legacy" && installed.Kind != "managed" && installed.Kind != "pending") {
 		return selfHostInstallation{}, errors.New("VPS не подтвердил состояние установки NetBridge")
 	}
-	if installed.Kind == "managed" && (installed.Port < 1 || installed.Port > 65535 ||
+	if (installed.Kind == "managed" || installed.Kind == "pending") && (installed.Port < 1 || installed.Port > 65535 ||
 		!isHexSHA256(installed.CertificateSHA256)) {
 		return selfHostInstallation{}, errors.New("VPS вернул неполные данные установленного NetBridge")
 	}
@@ -259,10 +265,20 @@ func runSelfHostCommand(ctx context.Context, request selfHostRequest, action, ce
 		}
 		units[name] = string(file)
 	}
-	params, err := json.Marshal(map[string]any{
+	paramMap := map[string]any{
 		"ip": request.IP, "port": request.RelayPort, "units": units,
-		"action": action, "certificateSha256": certificateHash, "confirm": request.Confirm,
-	})
+		"guest": request.Guest, "openFirewall": request.OpenFirewall, "action": action, "certificateSha256": certificateHash, "confirm": request.Confirm,
+	}
+	if action == "issue" {
+		paramMap["expiresDays"] = request.GuestExpiresDays
+		if request.GuestMaxUpMbps > 0 {
+			paramMap["maxUpMbps"] = request.GuestMaxUpMbps
+		}
+		if request.GuestMaxDownMbps > 0 {
+			paramMap["maxDownMbps"] = request.GuestMaxDownMbps
+		}
+	}
+	params, err := json.Marshal(paramMap)
 	if err != nil {
 		return nil, err
 	}
@@ -304,10 +320,14 @@ func readSelfHostProfiles(request selfHostRequest, response []byte) (profiles se
 	if err := json.Unmarshal(extractFramedJSON(response), &profiles); err != nil {
 		return profiles, errors.New("VPS не вернул профили NetBridge")
 	}
+	prefix := "friend:"
+	if request.GuestAction == "issue" && guestNamePattern.MatchString(request.Guest) {
+		prefix = "guest-" + request.Guest + ":"
+	}
 	if profiles.Owner.Server != ip || profiles.Friend.Server != ip ||
 		profiles.Owner.Port != request.RelayPort || profiles.Friend.Port != request.RelayPort ||
 		profiles.Owner.Certificate == "" || profiles.Owner.Certificate != profiles.Friend.Certificate ||
-		!strings.HasPrefix(profiles.Owner.Password, "owner:") || !strings.HasPrefix(profiles.Friend.Password, "friend:") {
+		!strings.HasPrefix(profiles.Owner.Password, "owner:") || !strings.HasPrefix(profiles.Friend.Password, prefix) {
 		return profiles, errors.New("VPS вернул профили для другого подключения")
 	}
 	return profiles, nil

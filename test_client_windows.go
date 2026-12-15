@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 func testClientDirectory(work, id string) string {
@@ -71,6 +72,9 @@ func (a *controller) canChangeProfile() error {
 func (a *controller) selectClientProfileLocked(work, profile, testID string) (*tunWorker, error) {
 	c, err := loadConfig(profile)
 	if err != nil {
+		return nil, err
+	}
+	if err := a.flushTrafficLocked(time.Now()); err != nil {
 		return nil, err
 	}
 	oldWorker := a.worker

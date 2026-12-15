@@ -215,6 +215,16 @@ func TestFetchUpdateHTTPS(t *testing.T) {
 			return
 		}
 		switch r.URL.Path {
+		case "/" + update.DigestName:
+			if mode.Load() == 4 {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			digest := sha256.Sum256(archive)
+			if mode.Load() == 3 {
+				digest[0] ^= 1
+			}
+			_, _ = w.Write(digest[:])
 		case "/" + update.SignatureName:
 			_, _ = w.Write(sig)
 		case "/" + update.ArchiveName:
@@ -264,6 +274,14 @@ func TestFetchUpdateHTTPS(t *testing.T) {
 		t.Fatalf("tampered archive: cand=%v tryGit=%t err=%v", cand, tryGit, err)
 	}
 
+	mode.Store(3)
+	if _, _, err := fetchUpdateHTTP(t.Context(), srv.Client(), base, "0.2.6", pub); !errors.Is(err, update.ErrPackage) {
+		t.Fatalf("invalid digest accepted: %v", err)
+	}
+	mode.Store(4)
+	if _, _, err := fetchUpdateHTTP(t.Context(), srv.Client(), base, "0.2.6", pub); err != nil || zipHits.Load() != 3 {
+		t.Fatalf("legacy verification: %v", err)
+	}
 	// Private repo (HTTP 404) must request Git fallback.
 	mode.Store(2)
 	if cand, tryGit, err := fetchUpdateHTTP(t.Context(), srv.Client(), base, "0.2.5", pub); cand != nil || !tryGit || !errors.Is(err, errUpdatePrivate) {

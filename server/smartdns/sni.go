@@ -84,6 +84,7 @@ type sniRelay struct {
 	maxPerIP    int
 	shutdown    context.Context
 	wg          *sync.WaitGroup
+	metrics     *serverMetrics
 
 	perIPMu sync.Mutex
 	perIP   map[netip.Addr]int
@@ -161,15 +162,25 @@ func (s *sniRelay) accept(listener net.Listener) error {
 		}
 		peer := tcpAddr.AddrPort().Addr().Unmap()
 		if !s.routes.Load().allowedClient(peer) {
+			if s.metrics != nil {
+				s.metrics.sniRejected.Add(1)
+			}
 			conn.Close()
 			continue
 		}
 		if !s.acquirePerIP(peer) {
+			if s.metrics != nil {
+				s.metrics.sniPerIPRejected.Add(1)
+			}
 			conn.Close()
 			continue
 		}
 		select {
 		case s.connections <- struct{}{}:
+			if s.metrics != nil {
+				s.metrics.sniAccepted.Add(1)
+				s.metrics.sniActive.Add(1)
+			}
 			if s.wg != nil {
 				s.wg.Add(1)
 			}
@@ -177,12 +188,18 @@ func (s *sniRelay) accept(listener net.Listener) error {
 				if s.wg != nil {
 					defer s.wg.Done()
 				}
+				if s.metrics != nil {
+					defer s.metrics.sniActive.Add(-1)
+				}
 				defer s.releasePerIP(peer)
 				defer func() { <-s.connections }()
 				defer conn.Close()
 				s.relay(conn)
 			}()
 		default:
+			if s.metrics != nil {
+				s.metrics.sniLimitRejected.Add(1)
+			}
 			s.releasePerIP(peer)
 			conn.Close()
 		}
@@ -200,10 +217,16 @@ func (s *sniRelay) relay(conn net.Conn) {
 	host, initial, err := readHello(ctx, conn)
 	policy := s.routes.Load()
 	if err != nil || !policy.allowedHost(host) {
+		if s.metrics != nil {
+			s.metrics.sniRejected.Add(1)
+		}
 		return
 	}
 	addresses, err := s.resolver.LookupNetIP(ctx, "ip", host+".")
 	if err != nil {
+		if s.metrics != nil {
+			s.metrics.sniDialFailed.Add(1)
+		}
 		return
 	}
 	local := s.localSet()
@@ -215,10 +238,16 @@ func (s *sniRelay) relay(conn net.Conn) {
 		}
 	}
 	if len(targets) == 0 {
+		if s.metrics != nil {
+			s.metrics.sniRejected.Add(1)
+		}
 		return
 	}
 	upstream := dialHappyEyeballs(ctx, targets)
 	if upstream == nil {
+		if s.metrics != nil {
+			s.metrics.sniDialFailed.Add(1)
+		}
 		return
 	}
 	defer upstream.Close()

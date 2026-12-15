@@ -23,6 +23,21 @@ import (
 const dnsMediaType = "application/dns-message"
 const dnsMaxSize = 65535
 
+// serverMetrics holds privacy-safe aggregate counters (no domain names, IPs, or tokens).
+type serverMetrics struct {
+	dohRequests      atomic.Uint64
+	dohRewritten     atomic.Uint64
+	dohPlain         atomic.Uint64
+	dohBusy          atomic.Uint64
+	dohErrors        atomic.Uint64
+	sniAccepted      atomic.Uint64
+	sniRejected      atomic.Uint64
+	sniPerIPRejected atomic.Uint64
+	sniLimitRejected atomic.Uint64
+	sniDialFailed    atomic.Uint64
+	sniActive        atomic.Int64
+}
+
 type dohHandler struct {
 	path     string
 	pathPtr  *atomic.Pointer[string]
@@ -31,6 +46,7 @@ type dohHandler struct {
 	active   chan struct{}
 	local    map[netip.Addr]bool
 	localPtr *atomic.Pointer[map[netip.Addr]bool]
+	metrics  *serverMetrics
 }
 
 func (h dohHandler) currentPath() string {
@@ -107,12 +123,24 @@ func (h dohHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case h.active <- struct{}{}:
 		defer func() { <-h.active }()
 	default:
+		if h.metrics != nil {
+			h.metrics.dohBusy.Add(1)
+		}
 		w.Header().Set("Retry-After", "1")
 		http.Error(w, "busy", http.StatusServiceUnavailable)
 		return
 	}
+	if h.metrics != nil {
+		h.metrics.dohRequests.Add(1)
+		if !smart {
+			h.metrics.dohPlain.Add(1)
+		}
+	}
 
 	reply := h.answer(r.Context(), request, smart)
+	if h.metrics != nil && reply.Rcode == dns.RcodeServerFailure {
+		h.metrics.dohErrors.Add(1)
+	}
 	reply.Compress = true
 	result, err := reply.Pack()
 	if err != nil {
@@ -208,6 +236,9 @@ func (h dohHandler) answer(ctx context.Context, request *dns.Msg, smart bool) *d
 		return syntheticReply(request)
 	}
 	header := dns.RR_Header{Name: q.Name, Rrtype: q.Qtype, Class: dns.ClassINET, Ttl: ttl}
+	if h.metrics != nil {
+		h.metrics.dohRewritten.Add(1)
+	}
 	if q.Qtype == dns.TypeA {
 		return syntheticReply(request, &dns.A{Hdr: header, A: net.IP(policy.ip4.AsSlice())})
 	}
@@ -248,7 +279,9 @@ func relayableTTL(resp *dns.Msg, policy *routes, local map[netip.Addr]bool, want
 }
 
 func exchangeUpstream(ctx context.Context, query *dns.Msg, address string) (*dns.Msg, error) {
-	udp := dns.Client{Net: "udp", Timeout: 2 * time.Second}
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	udp := dns.Client{Net: "udp", Timeout: 1500 * time.Millisecond}
 	response, _, err := udp.ExchangeContext(ctx, query, address)
 	if err == nil && dnsutil.Matches(query, response) {
 		return response, nil

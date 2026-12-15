@@ -3,6 +3,8 @@
 package main
 
 import (
+	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +22,12 @@ const (
 )
 
 type setupForm struct {
+	reviewRoutes                     string
+	connectionOnly                   bool
+	reviewed                         string
+	guestAction, guest               string
+	guestExpiresDays                 string
+	guestMaxMbps                     string
 	task                             uint64
 	message                          string
 	messageIsErr                     bool
@@ -36,10 +44,11 @@ type setupForm struct {
 	installation                     *selfHostInstallation
 	connectWhenReady                 bool
 	shareOnly                        bool
+	openFirewall                     bool
 }
 
 func (d *desktop) resetSetup() {
-	d.setup = setupForm{user: "root", sshPort: "22", relayPort: "9443"}
+	d.setup = setupForm{user: "root", sshPort: "22", relayPort: "9443", guestExpiresDays: "30"}
 	d.credScopeGen++
 }
 
@@ -276,6 +285,18 @@ func (d *desktop) drawServerChoice(u *anyui.UI, blocked bool) {
 			if err != nil {
 				return 0, err
 			}
+			if name == "recover" {
+				installation := *s.installation
+				request.RelayPort = installation.Port
+				return d.controller.runProfileSetup("Восстанавливаем установку…", setupWhileIdle, func(ctx context.Context, _ config, _, _ string) (setupStatus, *storedAccess, error) {
+					raw, err := runSelfHostCommand(ctx, request, "recover", installation.CertificateSHA256)
+					if err != nil {
+						return setupStatus{}, nil, err
+					}
+					current, err := readSelfHostInstallation(request, raw)
+					return setupStatus{Installation: &current}, nil, err
+				})
+			}
 			id, err := d.controller.connectSelfHostNamed(request, *s.installation, name, s.shareOnly, s.profileName)
 			if err == nil {
 				s.connectWhenReady = !s.shareOnly
@@ -287,6 +308,18 @@ func (d *desktop) drawServerChoice(u *anyui.UI, blocked bool) {
 		uiStepBar(u, 2, []string{tr.HostStepServer, tr.HostStepVerify, tr.HostStepInstall})
 	}
 
+	if s.installation.Kind == "pending" {
+		uiHint(u, d.updateCopy("Предыдущая операция прервана. Можно восстановить предыдущее состояние VPS из локальной копии сервера.", "An operation was interrupted. Restore the previous installation from the server backup."))
+		if uiButton(u, "recover-server", d.updateCopy("Восстановить VPS", "Restore VPS"), btnPrimary, blocked, anyui.FillWidth()) {
+			action("recover")
+		}
+		return
+	}
+	if s.installation.Kind != "managed" {
+		uiGroupedSettingRow(u, "firewall-policy",
+			d.updateCopy("Открыть UDP-порт для всех IPv4", "Open UDP port to all IPv4 clients"),
+			d.updateCopy("Если выключено, настройте firewall вручную.", "If off, configure the firewall manually."), &s.openFirewall, blocked, "")
+	}
 	if s.shareOnly {
 		uiPageHeader(u, tr.ChoiceShareTitle, "")
 		if s.installation.Kind == "managed" {
@@ -383,6 +416,17 @@ func (d *desktop) drawShare(u *anyui.UI) {
 		}
 	}
 	if d.view.CanShare && d.draft.AccessID != "" {
+		uiHint(u, d.updateCopy("Общий ключ действует для всех его получателей. Персональный ключ можно отозвать отдельно. Ключи содержат пароль и списки доменов.", "A shared key is valid for everyone who receives it. Individual keys can be revoked separately. Keys contain credentials and routing lists."))
+		for _, act := range []string{"issue", "drop"} {
+			label := d.updateCopy("Создать персональный ключ", "Create individual key")
+			if act == "drop" {
+				label = d.updateCopy("Отозвать персональный ключ", "Revoke individual key")
+			}
+			if uiButton(u, "guest-"+act, label, btnSecondary, false, anyui.FillWidth()) {
+				d.openSetup(pageRevoke)
+				d.setup.guestAction = act
+			}
+		}
 		if uiButton(u, "revoke-share", tr.ShareRevokeBtn, btnDanger, false,
 			anyui.FillWidth(), anyui.Height(btnHeightMD), anyui.Icon(svgKey)) {
 			d.openSetup(pageRevoke)
@@ -518,12 +562,39 @@ func (d *desktop) drawAccessKey(u *anyui.UI, pending bool) {
 			if len(key) > inviteTextLimit {
 				return 0, errors.New(tr.KeyTooLarge)
 			}
-			id, err := d.controller.importAccessKeyNamed(name, key)
+			if s.reviewed != key {
+				access, err := decodeAccessKey(key)
+				if err != nil {
+					return 0, err
+				}
+				if s.connectionOnly {
+					access.DNSDomains, access.ProxyDomains = "", ""
+				}
+				rules, err := reviewInvitation(access)
+				if err != nil {
+					return 0, err
+				}
+				s.reviewed = key
+				s.reviewRoutes = strings.Join(rules, "\n")
+				fingerprint := sha256.Sum256([]byte(access.Server.Certificate))
+				peek := strings.Join(rules[:min(5, len(rules))], ", ")
+				extra := ""
+				if access.ExpiresAt != "" {
+					extra += fmt.Sprintf(d.updateCopy(" · До %s", " · Expires %s"), access.ExpiresAt[:min(10, len(access.ExpiresAt))])
+				}
+				if access.MaxUpMbps > 0 || access.MaxDownMbps > 0 {
+					extra += fmt.Sprintf(d.updateCopy(" · Лимит %d/%d Мбит/с", " · Cap %d/%d Mbps"), access.MaxUpMbps, access.MaxDownMbps)
+				}
+				s.message = fmt.Sprintf(d.updateCopy("Сервер %s:%d · SHA-256 PEM %x%s · %d правил, включая поддомены (%s). Сверьте отпечаток с владельцем. Сервер увидит адреса назначения. Подтвердите доверие для проверки и импорта.", "Server %s:%d · PEM SHA-256 %x%s · %d rules including subdomains (%s). Verify the fingerprint with the owner. The server sees destinations. Confirm trust to test and import."), access.Server.Server, access.Server.Port, fingerprint, extra, len(rules), peek)
+				return 0, nil
+			}
+			id, err := d.controller.importInvitation(name, key, s.connectionOnly)
 			if err == nil {
 				s.key = ""
 				s.showKey = false
 				d.credScopeGen++
-				s.connectWhenReady = !d.state.CanStop
+				s.reviewed = ""
+				s.connectWhenReady = false
 			}
 			return id, err
 		})
@@ -533,6 +604,7 @@ func (d *desktop) drawAccessKey(u *anyui.UI, pending bool) {
 		u.Column(spaceSM, func() {
 			if uiField(u, "profile-name", tr.ProfileNameLabel, tr.ProfileNamePlaceholder, &s.profileName,
 				anyui.Disabled(pending)) {
+				s.reviewed = ""
 				s.message = ""
 				s.messageIsErr = false
 			}
@@ -544,6 +616,7 @@ func (d *desktop) drawAccessKey(u *anyui.UI, pending bool) {
 							submitKey()
 						}
 					})) {
+					s.reviewed = ""
 					s.message = ""
 					s.messageIsErr = false
 				}
@@ -582,7 +655,17 @@ func (d *desktop) drawAccessKey(u *anyui.UI, pending bool) {
 		})
 	}, anyui.BorderColor(uiPalette.Border))
 
-	label := tr.KeySubmit
+	if uiSettingRow(u, "connection-only", d.updateCopy("Только подключение", "Connection only"), d.updateCopy("Не импортировать маршруты гостевого ключа.", "Ignore all routes supplied by the guest key."), &s.connectionOnly, pending, "") {
+		s.reviewed, s.message = "", ""
+	}
+	label := d.updateCopy("Проверить содержимое ключа", "Review invitation")
+	if s.reviewed != "" && s.reviewed == strings.TrimSpace(s.key) {
+		if s.reviewRoutes != "" {
+			u.Label(d.updateCopy("Все поддомены тоже попадут на VPS, включая чужие сайты на общих платформах.", "All subdomains are included, even other sites on shared platforms."), anyui.WordWrap(), anyui.FillWidth(), anyui.FontSize(fontCaption))
+			u.TextArea("review-routes", &s.reviewRoutes, "", anyui.FillWidth(), anyui.Height(96), anyui.ReadOnly(true), anyui.Mono(), anyui.FontSize(fontMicro))
+		}
+		label = d.updateCopy("Доверяю серверу, импортировать", "Trust server and import")
+	}
 	if d.state.Task == "setup" {
 		label = tr.KeyChecking
 	}
@@ -607,6 +690,7 @@ func (d *desktop) fillAccessKey(key string, err error) {
 		return
 	}
 	s.key = key
+	s.reviewed = ""
 	s.message = tr.KeyReady
 	s.messageIsErr = false
 }
@@ -625,7 +709,26 @@ func (d *desktop) drawHost(u *anyui.UI, page desktopPage, pending bool) {
 		uiPageHeader(u, tr.HostRemoveTitle, tr.HostRemoveSubtitle)
 	case pageRevoke:
 		uiStepBar(u, stepIdx, []string{tr.HostStepServer, tr.HostStepVerify})
-		uiPageHeader(u, tr.HostRevokeTitle, tr.HostRevokeSubtitle)
+		if s.guestAction == "" {
+			uiPageHeader(u, tr.HostRevokeTitle, tr.HostRevokeSubtitle)
+		} else {
+			label := d.updateCopy("Создать персональный ключ", "Create individual key")
+			if s.guestAction == "drop" {
+				label = d.updateCopy("Отозвать персональный ключ", "Revoke individual key")
+			}
+			uiPageHeader(u, label, d.updateCopy("Сохраните имя гостя для отзыва. Перезапуск реле прервёт текущие соединения.", "Keep the guest ID for revocation. Restarting the relay will interrupt active connections."))
+			uiField(u, "guest-id", d.updateCopy("Имя гостя", "Guest ID"), "alex-1", &s.guest, anyui.ReadOnly(pending))
+			if s.guestAction == "issue" {
+				u.RowFlex(spaceSM, 58,
+					anyui.FlexItem{Weight: 1, Fn: func() {
+						uiField(u, "guest-days", d.updateCopy("Срок (дней, 0 = бессрочно)", "Valid days (0 = none)"), "30", &s.guestExpiresDays, anyui.Mono(), anyui.ReadOnly(pending))
+					}},
+					anyui.FlexItem{Weight: 1, Fn: func() {
+						uiField(u, "guest-mbps", d.updateCopy("Лимит Мбит/с (необязательно)", "Speed cap Mbps (optional)"), "", &s.guestMaxMbps, anyui.Mono(), anyui.ReadOnly(pending))
+					}},
+				)
+			}
+		}
 	case pageRotateCert:
 		uiStepBar(u, stepIdx, []string{tr.HostStepServer, tr.HostStepVerify})
 		uiPageHeader(u, tr.HostRotateCertTitle, tr.HostRotateCertSubtitle)
@@ -683,6 +786,12 @@ func (d *desktop) drawHost(u *anyui.UI, page desktopPage, pending bool) {
 			actionDisabled = pending || !isRemoveConfirmation(s.confirm)
 		case pageRevoke:
 			label = tr.HostRevokeBtn
+			if s.guestAction == "issue" {
+				label = d.updateCopy("Создать ключ", "Create key")
+			}
+			if s.guestAction == "drop" {
+				label = d.updateCopy("Отозвать ключ", "Revoke key")
+			}
 			variant = btnDanger
 		case pageRotateCert:
 			label = tr.HostRotateCertBtn
@@ -828,7 +937,7 @@ func (s *setupForm) clearCredentials() {
 }
 
 func (s *setupForm) clearTrust() {
-	s.fingerprint, s.confirm, s.message = "", "", ""
+	s.fingerprint, s.confirm, s.reviewed, s.message = "", "", "", ""
 	s.messageIsErr = false
 	s.clearCredentials()
 }
@@ -863,7 +972,7 @@ func (s *setupForm) hostRequest(credentials bool, tr *uiStrings) (selfHostReques
 	relayPort, _ := strconv.Atoi(strings.TrimSpace(s.relayPort))
 	request := selfHostRequest{
 		IP: strings.TrimSpace(s.ip), User: strings.TrimSpace(s.user), SSHPort: sshPort, RelayPort: relayPort,
-		Fingerprint: s.fingerprint, Confirm: strings.TrimSpace(s.confirm),
+		OpenFirewall: s.openFirewall, Fingerprint: s.fingerprint, Confirm: strings.TrimSpace(s.confirm),
 	}
 	if _, err := request.address(); err != nil {
 		return selfHostRequest{}, err
@@ -905,6 +1014,27 @@ func (d *desktop) runHostAction() (uint64, error) {
 		}
 		return id, err
 	case pageRevoke:
+		request.GuestAction, request.Guest = s.guestAction, strings.TrimSpace(s.guest)
+		if s.guestAction == "issue" {
+			daysStr := strings.TrimSpace(s.guestExpiresDays)
+			if daysStr == "" {
+				request.GuestExpiresDays = 30
+			} else {
+				days, convErr := strconv.Atoi(daysStr)
+				if convErr != nil || days < 0 || days > 365 {
+					return 0, errors.New(d.updateCopy("укажите срок действия от 0 до 365 дней", "enter an expiration from 0 to 365 days"))
+				}
+				request.GuestExpiresDays = days
+			}
+			if capStr := strings.TrimSpace(s.guestMaxMbps); capStr != "" {
+				capVal, convErr := strconv.Atoi(capStr)
+				if convErr != nil || capVal < 1 || capVal > 100000 {
+					return 0, errors.New(d.updateCopy("укажите лимит скорости от 1 до 100000 Мбит/с", "enter a bandwidth cap from 1 to 100000 Mbps"))
+				}
+				request.GuestMaxUpMbps = capVal
+				request.GuestMaxDownMbps = capVal
+			}
+		}
 		id, err := d.controller.revokeSelfHostFriend(request)
 		if err == nil {
 			s.clearCredentials()
@@ -972,7 +1102,17 @@ func (d *desktop) finishSetup() {
 		shareMsg := result.Message
 		d.resetSetup()
 		d.page = pageShare
-		d.generateShare()
+		if result.personal {
+			d.shareKey = result.personalKey
+			d.controller.mu.Lock()
+			if d.controller.state.Setup.ID == result.ID {
+				d.controller.state.Setup.personalKey = ""
+			}
+			d.controller.mu.Unlock()
+			d.state.Setup.personalKey = ""
+		} else {
+			d.generateShare()
+		}
 		if !d.setup.messageIsErr && shareMsg != "" {
 			d.setup.message = shareMsg
 			if strings.Contains(shareMsg, "не удалась") {
@@ -1007,7 +1147,7 @@ func (d *desktop) finishSetup() {
 		}
 		return
 	}
-	connect := d.setup.connectWhenReady
+	connect := d.setup.connectWhenReady && !result.unverified
 	message := result.Message
 	if firewallHint != "" {
 		d.firewallHint = firewallHint
@@ -1017,9 +1157,13 @@ func (d *desktop) finishSetup() {
 	d.resetSetup()
 	d.home()
 	d.message = message
-	d.messageIsErr = false
+	d.messageIsErr = result.unverified
 	if message != "" {
-		d.showToast(localizeBackendMessage(d.lang(), message), calloutSuccess, 0)
+		level := calloutSuccess
+		if result.unverified {
+			level = calloutWarning
+		}
+		d.showToast(localizeBackendMessage(d.lang(), message), level, 0)
 	}
 	if connect && !d.view.NeedsSetup {
 		d.perform(d.controller.startSaved)

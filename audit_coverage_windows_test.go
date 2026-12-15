@@ -332,11 +332,25 @@ func makeTestSelfSignedCertPEM(t *testing.T, ip string) string {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 }
 
+func requireSingBox(t *testing.T, dir string) {
+	t.Helper()
+	if installed(dir, singBox) {
+		return
+	}
+	if os.Getenv("NB_STAGE_TEST_TOOLS") != "1" {
+		t.Skip("sing-box not staged")
+	}
+	if err := installComponent(t.Context(), dir, singBox); err != nil {
+		t.Fatal(err)
+	}
+	if !installed(dir, singBox) {
+		t.Fatal("unverified sing-box")
+	}
+}
+
 func TestSingBoxCheckAcceptsGeneratedConfigs(t *testing.T) {
 	singBoxPath := filepath.Join(os.Getenv("LOCALAPPDATA"), "NetBridge", "tools", "sing-box.exe")
-	if _, err := os.Stat(singBoxPath); err != nil {
-		t.Skip("sing-box.exe not installed locally")
-	}
+	requireSingBox(t, filepath.Dir(singBoxPath))
 	const testIP = "93.184.216.34"
 	certPEM := makeTestSelfSignedCertPEM(t, testIP)
 	cachePath := filepath.Join(t.TempDir(), "fakeip.db")
@@ -390,6 +404,17 @@ func TestSingBoxCheckAcceptsGeneratedConfigs(t *testing.T) {
 		cfg  config
 		args func(config) ([]byte, error)
 	}{
+		{"strict-rotated", func() config {
+			c := fullVPS
+			c.StrictSelected = true
+			c.LockLocalProxy = true
+			c.ExtraSniffPorts = []int{2053}
+			c.UpMbps = 35
+			if err := c.nextFakePool(t.TempDir(), false); err != nil {
+				t.Fatal(err)
+			}
+			return c
+		}(), func(c config) ([]byte, error) { return c.tunnelConfigWithOptions(0, true, 53129, cachePath) }},
 		{"full-vps-v4", fullVPS, func(c config) ([]byte, error) { return c.tunnelConfigWithOptions(0, false, 53129, cachePath) }},
 		{"full-vps-v6", fullVPS, func(c config) ([]byte, error) { return c.tunnelConfigWithOptions(0, true, 53129, cachePath) }},
 		{"full-vps-no-udp", func() config { c := fullVPS; c.UDPEnabled = false; return c }(), func(c config) ([]byte, error) { return c.tunnelConfigWithOptions(0, false, 0, cachePath) }},

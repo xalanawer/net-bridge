@@ -790,6 +790,133 @@ func stageVerifiedBinaries(sourceDir, runtimeDir string, files []verifiedBinary)
 	return stageVerifiedBinariesWithACL(sourceDir, runtimeDir, files, false)
 }
 
+// stageVerifiedFileStreaming opens sourcePath without following reparse points
+// (NtCreateFile + OBJ_DONT_REPARSE + FILE_SHARE_READ), streams it in 64 KiB
+// chunks into a locked temp file inside runtimeDir while computing SHA-256,
+// verifies the digest, fsyncs, and atomically replaces destPath. This eliminates
+// 40-100 MiB heap allocations per staged binary without weakening TOCTOU checks.
+func stageVerifiedFileStreaming(sourcePath, destPath, expectedDigest string, enforceAdminACL bool) error {
+	sourcePath = filepath.Clean(sourcePath)
+	if err := validateLocalToolsDir(filepath.Dir(sourcePath)); err != nil {
+		return err
+	}
+	volume, err := windows.UTF16PtrFromString(sourcePath[:3])
+	if err != nil {
+		return err
+	}
+	root, err := windows.CreateFile(volume, windows.FILE_TRAVERSE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(root)
+	relative, err := windows.NewNTUnicodeString(sourcePath[3:])
+	if err != nil {
+		return err
+	}
+	attrs := windows.OBJECT_ATTRIBUTES{
+		RootDirectory: root, ObjectName: relative, Attributes: windows.OBJ_CASE_INSENSITIVE | windows.OBJ_DONT_REPARSE,
+	}
+	attrs.Length = uint32(unsafe.Sizeof(attrs))
+	var srcHandle windows.Handle
+	if err := windows.NtCreateFile(&srcHandle, windows.FILE_GENERIC_READ, &attrs, &windows.IO_STATUS_BLOCK{}, nil,
+		windows.FILE_ATTRIBUTE_NORMAL, windows.FILE_SHARE_READ, windows.FILE_OPEN,
+		windows.FILE_NON_DIRECTORY_FILE|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0); err != nil {
+		return fmt.Errorf("не удалось открыть компонент %s: %w", filepath.Base(sourcePath), err)
+	}
+	srcFile := os.NewFile(uintptr(srcHandle), sourcePath)
+	defer srcFile.Close()
+
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(srcHandle, &info); err != nil {
+		return err
+	}
+	if info.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+		return fmt.Errorf("файл %s не является обычным файлом", filepath.Base(sourcePath))
+	}
+	if info.NumberOfLinks != 1 {
+		return fmt.Errorf("файл %s имеет жёсткие ссылки", filepath.Base(sourcePath))
+	}
+
+	destDir := filepath.Dir(destPath)
+	var suffix [12]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return err
+	}
+	tempPath := filepath.Join(destDir, ".nb-stage-"+hex.EncodeToString(suffix[:])+".tmp")
+	tp, err := windows.UTF16PtrFromString(tempPath)
+	if err != nil {
+		return err
+	}
+	var sa *windows.SecurityAttributes
+	if enforceAdminACL {
+		sd, _, _, err := adminOnlySecurityDescriptor(false)
+		if err != nil {
+			return err
+		}
+		sa = &windows.SecurityAttributes{
+			Length:             uint32(unsafe.Sizeof(windows.SecurityAttributes{})),
+			SecurityDescriptor: sd,
+		}
+	}
+	dstHandle, err := windows.CreateFile(
+		tp,
+		windows.GENERIC_WRITE|windows.WRITE_DAC|windows.WRITE_OWNER,
+		0,
+		sa,
+		windows.CREATE_NEW,
+		windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT,
+		0,
+	)
+	runtime.KeepAlive(sa)
+	if err != nil {
+		return err
+	}
+	dstFile := os.NewFile(uintptr(dstHandle), tempPath)
+	cleanupTemp := true
+	defer func() {
+		if dstFile != nil {
+			_ = dstFile.Close()
+		}
+		if cleanupTemp {
+			_ = os.Remove(tempPath)
+		}
+	}()
+	if enforceAdminACL {
+		if err := setAdminOnlyHandleACL(dstHandle, false); err != nil {
+			return err
+		}
+	}
+
+	hash := sha256.New()
+	buf := make([]byte, 64<<10)
+	written, copyErr := io.CopyBuffer(io.MultiWriter(dstFile, hash), io.LimitReader(srcFile, maxComponentSize+1), buf)
+	if copyErr != nil {
+		return copyErr
+	}
+	if written > maxComponentSize {
+		return fmt.Errorf("файл %s превышает допустимый размер", filepath.Base(sourcePath))
+	}
+	if !strings.EqualFold(fmt.Sprintf("%x", hash.Sum(nil)), expectedDigest) {
+		return fmt.Errorf("файл %s не прошёл проверку SHA-256", filepath.Base(sourcePath))
+	}
+	syncErr := dstFile.Sync()
+	closeErr := dstFile.Close()
+	dstFile = nil
+	if err := errors.Join(syncErr, closeErr); err != nil {
+		return err
+	}
+	dp, err := windows.UTF16PtrFromString(destPath)
+	if err != nil {
+		return err
+	}
+	if err := windows.MoveFileEx(tp, dp, windows.MOVEFILE_REPLACE_EXISTING); err != nil {
+		return err
+	}
+	cleanupTemp = false
+	return nil
+}
+
 func stageVerifiedBinariesWithACL(sourceDir, runtimeDir string, files []verifiedBinary, enforceAdminACL bool) error {
 	reparse, err := isReparsePoint(runtimeDir)
 	if err != nil {
@@ -814,12 +941,8 @@ func stageVerifiedBinariesWithACL(sourceDir, runtimeDir string, files []verified
 		if sourceDir == "" {
 			return fmt.Errorf("компонент %s не найден или повреждён в защищённом каталоге", staged)
 		}
-		data, err := readVerifiedBytes(filepath.Join(sourceDir, f.name), f.digest)
-		if err != nil {
+		if err := stageVerifiedFileStreaming(filepath.Join(sourceDir, f.name), dest, f.digest, enforceAdminACL); err != nil {
 			return err
-		}
-		if err := writeFileAtomicSafe(dest, data, enforceAdminACL); err != nil {
-			return fmt.Errorf("не удалось разместить компонент %s в защищённом каталоге: %w", staged, err)
 		}
 		if err := verifyStagedBinary(dest, f.digest, enforceAdminACL); err != nil {
 			return err

@@ -149,7 +149,7 @@ func (d *desktop) beginUpdate() {
 				return
 			}
 			stage.protectProfile(a.profile)
-			err := stage.commit(func(exe string) error { return restartUpdatedClient(exe, d.profileOverride) })
+			err := stage.commit(func(exe string) error { return restartUpdatedClient(exe, a.profile) })
 			if err == nil {
 				a.cancel()
 			}

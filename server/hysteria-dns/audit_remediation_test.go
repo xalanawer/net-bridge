@@ -27,9 +27,9 @@ func TestCNAMECycleReturnsServFailFromLookup(t *testing.T) {
 	defer upstream.Shutdown()
 
 	r := newResolver(conn.LocalAddr().String())
-	ip, ttl, rcode := r.lookup("loop.example.")
-	if ip != nil || ttl != 0 || rcode != dns.RcodeServerFailure {
-		t.Fatalf("expected SERVFAIL on CNAME cycle, got ip=%v ttl=%d rcode=%d", ip, ttl, rcode)
+	ips, ttl, rcode := r.lookup("loop.example.")
+	if len(ips) != 0 || ttl != 0 || rcode != dns.RcodeServerFailure {
+		t.Fatalf("expected SERVFAIL on CNAME cycle, got ips=%v ttl=%d rcode=%d", ips, ttl, rcode)
 	}
 }
 
@@ -39,14 +39,14 @@ func TestCacheHitTTLClampedToAtLeastOneSecond(t *testing.T) {
 	r.ensureInitLocked()
 	elem := r.lru.PushFront(&cachedAddress{
 		key:     "expiring.example.",
-		ip:      net.IPv4(93, 184, 216, 34),
+		ips:     []net.IP{net.IPv4(93, 184, 216, 34)},
 		expires: time.Now().Add(400 * time.Millisecond),
 	})
 	r.cache["expiring.example."] = elem
 	r.mu.Unlock()
 
-	ip, ttl, rcode := r.lookup("expiring.example.")
-	if rcode != dns.RcodeSuccess || ip == nil || ttl < 1 {
-		t.Fatalf("expected TTL >= 1 for sub-second unexpired cache hit, got ip=%v ttl=%d rcode=%d", ip, ttl, rcode)
+	ips, ttl, rcode := r.lookup("expiring.example.")
+	if rcode != dns.RcodeSuccess || len(ips) == 0 || ttl < 1 {
+		t.Fatalf("expected TTL >= 1 for sub-second unexpired cache hit, got ips=%v ttl=%d rcode=%d", ips, ttl, rcode)
 	}
 }

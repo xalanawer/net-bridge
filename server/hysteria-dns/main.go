@@ -13,8 +13,10 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -27,16 +29,17 @@ const (
 	maxConcurrentQuery = 64
 	maxCacheTTL        = 600
 	maxPendingQuery    = 4 * maxConcurrentQuery
+	maxCachedIPs       = 4
 )
 
 type cachedAddress struct {
 	key     string
-	ip      net.IP
+	ips     []net.IP
 	expires time.Time
 }
 
 type lookupResult struct {
-	ip    net.IP
+	ips   []net.IP
 	ttl   uint32
 	rcode int
 }
@@ -47,18 +50,21 @@ type inflightCall struct {
 }
 
 type resolver struct {
-	upstream string
-	mu       sync.Mutex
-	cache    map[string]*list.Element
-	lru      *list.List
-	inflight map[string]*inflightCall
-	sem      chan struct{}
-	pending  chan struct{}
+	hits, misses, busy, failures, evictions atomic.Uint64
+	upstream                                string
+	maxCache                                int
+	mu                                      sync.Mutex
+	cache                                   map[string]*list.Element
+	lru                                     *list.List
+	inflight                                map[string]*inflightCall
+	sem                                     chan struct{}
+	pending                                 chan struct{}
 }
 
 func newResolver(upstream string) *resolver {
 	return &resolver{
 		upstream: upstream,
+		maxCache: maxCacheEntries,
 		cache:    make(map[string]*list.Element),
 		lru:      list.New(),
 		inflight: make(map[string]*inflightCall),
@@ -82,7 +88,14 @@ func (r *resolver) ensureInitLocked() {
 func main() {
 	listen := flag.String("listen", "127.0.0.1:18055", "loopback UDP address")
 	upstream := flag.String("upstream", "127.0.0.1:18054", "loopback DNS upstream")
+	limit := flag.Int("max-concurrent", maxConcurrentQuery, "maximum concurrent upstream queries")
+	pendingLimit := flag.Int("max-pending", maxPendingQuery, "maximum pending cache-miss queries")
+	cacheLimit := flag.Int("max-cache", maxCacheEntries, "maximum cached host entries")
+	interval := flag.Duration("metrics-interval", 0, "log aggregate counts, 0 to disable")
 	flag.Parse()
+	if *limit < 1 || *pendingLimit < *limit || *pendingLimit > 4096 || *cacheLimit < 64 || *cacheLimit > 65536 || (*interval != 0 && *interval < time.Second) {
+		log.Fatal("invalid concurrency, cache limit, or metrics interval")
+	}
 	bind, err := netip.ParseAddrPort(*listen)
 	if err != nil || !bind.Addr().IsLoopback() || bind.Port() == 0 || bind.Addr().Zone() != "" {
 		log.Fatal("listener must be a loopback address with a non-zero port")
@@ -93,6 +106,30 @@ func main() {
 		log.Fatal("upstream must be a separate loopback address with a non-zero port")
 	}
 	handler := newResolver(target.String())
+	handler.maxCache = *cacheLimit
+	handler.sem = make(chan struct{}, *limit)
+	handler.pending = make(chan struct{}, *pendingLimit)
+	if *interval > 0 {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go func() {
+			t := time.NewTicker(*interval)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					handler.mu.Lock()
+					cacheLen := len(handler.cache)
+					handler.mu.Unlock()
+					log.Printf("hits=%d misses=%d busy=%d failures=%d evictions=%d cache=%d pending=%d active=%d",
+						handler.hits.Load(), handler.misses.Load(), handler.busy.Load(), handler.failures.Load(),
+						handler.evictions.Load(), cacheLen, len(handler.pending), len(handler.sem))
+				}
+			}
+		}()
+	}
 	server := &dns.Server{Addr: bind.String(), Net: "udp", Handler: dns.HandlerFunc(handler.serve)}
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, syscall.SIGTERM, os.Interrupt)
@@ -130,28 +167,29 @@ func (r *resolver) serve(w dns.ResponseWriter, request *dns.Msg) {
 	if question.Qclass != dns.ClassINET || (question.Qtype != dns.TypeA && question.Qtype != dns.TypeAAAA) {
 		reply.Rcode = dns.RcodeRefused
 	} else if question.Qtype == dns.TypeA {
-		ip, ttl, rcode := r.lookup(question.Name)
+		ips, ttl, rcode := r.lookupAll(question.Name)
 		reply.Rcode = rcode
-		if ip != nil {
-			reply.Answer = []dns.RR{&dns.A{Hdr: dns.RR_Header{
-				Name: question.Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: ttl,
-			}, A: ip}}
+		if len(ips) > 0 {
+			reply.Answer = make([]dns.RR, 0, len(ips))
+			for _, ip := range ips {
+				reply.Answer = append(reply.Answer, &dns.A{Hdr: dns.RR_Header{
+					Name: question.Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: ttl,
+				}, A: ip})
+			}
 		}
 	}
 	_ = w.WriteMsg(reply)
 }
 
 func (r *resolver) lookup(name string) (net.IP, uint32, int) {
-	// The upstream semaphore limits distinct misses. Bound waiters on a
-	// single stalled miss too, without blocking new incoming goroutines.
-	if r.pending != nil {
-		select {
-		case r.pending <- struct{}{}:
-			defer func() { <-r.pending }()
-		default:
-			return nil, 0, dns.RcodeServerFailure
-		}
+	ips, ttl, rcode := r.lookupAll(name)
+	if len(ips) == 0 {
+		return nil, ttl, rcode
 	}
+	return ips[0], ttl, rcode
+}
+
+func (r *resolver) lookupAll(name string) ([]net.IP, uint32, int) {
 	key := strings.ToLower(dns.Fqdn(name))
 	r.mu.Lock()
 	r.ensureInitLocked()
@@ -164,17 +202,31 @@ func (r *resolver) lookup(name string) (net.IP, uint32, int) {
 			if remaining == 0 {
 				remaining = 1
 			}
-			ip := entry.ip
+			r.hits.Add(1)
+			ips := entry.ips
 			r.mu.Unlock()
-			return ip, remaining, dns.RcodeSuccess
+			return ips, remaining, dns.RcodeSuccess
 		}
 		r.lru.Remove(elem)
 		delete(r.cache, key)
 	}
+	r.misses.Add(1)
+	// The upstream semaphore limits distinct misses. Bound waiters on a
+	// single stalled miss too, without blocking new incoming goroutines.
+	if r.pending != nil {
+		select {
+		case r.pending <- struct{}{}:
+			defer func() { <-r.pending }()
+		default:
+			r.mu.Unlock()
+			r.busy.Add(1)
+			return nil, 0, dns.RcodeServerFailure
+		}
+	}
 	if call, ok := r.inflight[key]; ok {
 		r.mu.Unlock()
 		<-call.done
-		return call.res.ip, call.res.ttl, call.res.rcode
+		return call.res.ips, call.res.ttl, call.res.rcode
 	}
 	call := &inflightCall{done: make(chan struct{})}
 	r.inflight[key] = call
@@ -186,27 +238,34 @@ func (r *resolver) lookup(name string) (net.IP, uint32, int) {
 		call.res = res
 		close(call.done)
 		delete(r.inflight, key)
-		if res.rcode == dns.RcodeSuccess && res.ip != nil && res.ttl > 0 {
-			r.putCacheLocked(key, res.ip, res.ttl, time.Now())
+		if res.rcode == dns.RcodeSuccess && len(res.ips) > 0 && res.ttl > 0 {
+			r.putCacheMultiLocked(key, res.ips, res.ttl, time.Now())
 		}
 		r.mu.Unlock()
 	}()
 	res = r.resolveUpstream(key)
-	return res.ip, res.ttl, res.rcode
+	if res.rcode == dns.RcodeServerFailure {
+		r.failures.Add(1)
+	}
+	return res.ips, res.ttl, res.rcode
 }
 
 func (r *resolver) putCacheLocked(key string, ip net.IP, ttl uint32, now time.Time) {
+	r.putCacheMultiLocked(key, []net.IP{ip}, ttl, now)
+}
+
+func (r *resolver) putCacheMultiLocked(key string, ips []net.IP, ttl uint32, now time.Time) {
 	r.ensureInitLocked()
 	expires := now.Add(time.Duration(ttl) * time.Second)
 	if elem, ok := r.cache[key]; ok {
 		entry := elem.Value.(*cachedAddress)
-		entry.ip = ip
+		entry.ips = ips
 		entry.expires = expires
 		r.lru.MoveToFront(elem)
 		return
 	}
 	r.evictIfFullLocked(now)
-	elem := r.lru.PushFront(&cachedAddress{key: key, ip: ip, expires: expires})
+	elem := r.lru.PushFront(&cachedAddress{key: key, ips: ips, expires: expires})
 	r.cache[key] = elem
 }
 
@@ -216,6 +275,7 @@ func (r *resolver) resolveUpstream(key string) lookupResult {
 		case r.sem <- struct{}{}:
 			defer func() { <-r.sem }()
 		default:
+			r.busy.Add(1)
 			return lookupResult{rcode: dns.RcodeServerFailure}
 		}
 	}
@@ -229,23 +289,34 @@ func (r *resolver) resolveUpstream(key string) lookupResult {
 	if response.Rcode != dns.RcodeSuccess {
 		return lookupResult{rcode: response.Rcode}
 	}
-	selected, ttl, valid := extractPublicAFromChain(key, response.Answer)
+	selected, ttl, valid := extractPublicAsFromChain(key, response.Answer)
 	if !valid {
 		return lookupResult{rcode: dns.RcodeServerFailure}
 	}
-	if selected == nil {
+	if len(selected) == 0 {
 		return lookupResult{rcode: dns.RcodeSuccess}
 	}
-	return lookupResult{ip: selected, ttl: ttl, rcode: dns.RcodeSuccess}
+	return lookupResult{ips: selected, ttl: ttl, rcode: dns.RcodeSuccess}
 }
 
 func extractPublicAFromChain(qname string, answers []dns.RR) (net.IP, uint32, bool) {
+	ips, ttl, ok := extractPublicAsFromChain(qname, answers)
+	if !ok || len(ips) == 0 {
+		return nil, ttl, ok
+	}
+	return ips[0], ttl, true
+}
+
+// extractPublicAsFromChain preserves deterministic primary ordering (smallest
+// public IPv4 first for UDP stickiness) while retaining up to maxCachedIPs
+// alternate healthy addresses for client failover if the primary becomes unreachable.
+func extractPublicAsFromChain(qname string, answers []dns.RR) ([]net.IP, uint32, bool) {
 	target, ttl, ok := dnsutil.CanonicalTarget(qname, answers, maxCacheTTL)
 	if !ok {
 		return nil, 0, false
 	}
 
-	var selected net.IP
+	var found []net.IP
 	for _, rr := range answers {
 		address, ok := rr.(*dns.A)
 		if !ok || address.Hdr.Class != dns.ClassINET || !strings.EqualFold(address.Hdr.Name, target) {
@@ -256,14 +327,22 @@ func extractPublicAFromChain(qname string, answers []dns.RR) (net.IP, uint32, bo
 			continue
 		}
 		ttl = min(ttl, address.Hdr.Ttl)
-		if selected == nil || bytes.Compare(ip, selected) < 0 {
-			selected = ip
-		}
+		found = append(found, append(net.IP(nil), ip...))
 	}
-	if selected == nil {
+	if len(found) == 0 {
 		return nil, 0, true
 	}
-	return append(net.IP(nil), selected...), ttl, true
+	slices.SortFunc(found, func(a, b net.IP) int { return bytes.Compare(a, b) })
+	dedup := found[:0]
+	for _, ip := range found {
+		if len(dedup) == 0 || !bytes.Equal(dedup[len(dedup)-1], ip) {
+			dedup = append(dedup, ip)
+			if len(dedup) >= maxCachedIPs {
+				break
+			}
+		}
+	}
+	return dedup, ttl, true
 }
 
 var reservedIPv4 = []netip.Prefix{
@@ -302,7 +381,11 @@ func isPublicIPv4(ip net.IP) bool {
 
 func (r *resolver) evictIfFullLocked(now time.Time) {
 	r.ensureInitLocked()
-	if len(r.cache) < maxCacheEntries {
+	limit := r.maxCache
+	if limit <= 0 {
+		limit = maxCacheEntries
+	}
+	if len(r.cache) < limit {
 		return
 	}
 	// Inspect a bounded portion of the cold end. Entries also expire on
@@ -314,11 +397,12 @@ func (r *resolver) evictIfFullLocked(now time.Time) {
 		if !now.Before(entry.expires) {
 			r.lru.Remove(elem)
 			delete(r.cache, entry.key)
+			r.evictions.Add(1)
 		}
 		elem = prev
 	}
 	// If still at capacity, evict the least-recently-used entry in O(1).
-	for len(r.cache) >= maxCacheEntries {
+	for len(r.cache) >= limit {
 		oldest := r.lru.Back()
 		if oldest == nil {
 			break
@@ -326,18 +410,21 @@ func (r *resolver) evictIfFullLocked(now time.Time) {
 		entry := oldest.Value.(*cachedAddress)
 		r.lru.Remove(oldest)
 		delete(r.cache, entry.key)
+		r.evictions.Add(1)
 	}
 }
 
 func (r *resolver) query(msg *dns.Msg) (*dns.Msg, error) {
-	udp := &dns.Client{Timeout: 2 * time.Second, Net: "udp"}
-	response, _, err := udp.Exchange(msg, r.upstream)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	udp := &dns.Client{Timeout: 1500 * time.Millisecond, Net: "udp"}
+	response, _, err := udp.ExchangeContext(ctx, msg, r.upstream)
 	if err == nil && dnsutil.Matches(msg, response) {
 		return response, nil
 	}
 	// Fall back to TCP on UDP error, truncation, or malformed response.
 	tcp := &dns.Client{Timeout: 4 * time.Second, Net: "tcp"}
-	response, _, err = tcp.Exchange(msg, r.upstream)
+	response, _, err = tcp.ExchangeContext(ctx, msg, r.upstream)
 	if err != nil {
 		return nil, err
 	}

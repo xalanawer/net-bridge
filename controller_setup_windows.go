@@ -33,6 +33,8 @@ func isRemoveConfirmation(value string) bool {
 }
 
 type setupStatus struct {
+	personal           bool
+	personalKey        string
 	ID                 uint64                `json:"id"`
 	Message            string                `json:"message"`
 	Error              string                `json:"error"`
@@ -49,6 +51,7 @@ type setupStatus struct {
 	rotateCert         bool
 	alreadyPersisted   bool
 	manualFirewallPort int
+	unverified         bool
 }
 
 type profileListItem struct {
@@ -75,38 +78,49 @@ type profileView struct {
 	Profiles            []profileListItem `json:"profiles,omitempty"`
 	DomainCatalog       string            `json:"domainServices"`
 	NeedsSetup          bool              `json:"needsSetup"`
-	CanShare            bool              `json:"canShare"`
-	CanPrepareShare     bool              `json:"canPrepareShare"`
-	RelayPort           int               `json:"relayPort"`
-	TestClient          bool              `json:"testClient"`
-	CertNotAfter        string            `json:"certNotAfter,omitempty"`
-	CertExpiringSoon    bool              `json:"certExpiringSoon,omitempty"`
+	ExpiredOwner        bool
+	CanShare            bool   `json:"canShare"`
+	CanPrepareShare     bool   `json:"canPrepareShare"`
+	RelayPort           int    `json:"relayPort"`
+	TestClient          bool   `json:"testClient"`
+	CertNotAfter        string `json:"certNotAfter,omitempty"`
+	CertExpiringSoon    bool   `json:"certExpiringSoon,omitempty"`
 }
 
 func (a *controller) viewProfile() (profileView, error) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	profile, err := loadConfig(a.profile)
+	profilePath := a.profile
+	workDir := a.work
+	preset := a.preset
+	testClient := a.testID != ""
+	unsavedRx := a.trafficUnsavedRx
+	unsavedTx := a.trafficUnsavedTx
+	connectedAt := a.state.ConnectedAt
+	a.mu.Unlock()
+
+	profile, err := loadConfig(profilePath)
 	if err != nil {
 		return profileView{}, err
 	}
 	profile.Transport = "global"
 	profile.DNSEnabled = true
-	view := profileView{Profile: profile, Path: a.profile, DomainCatalog: domainServices, TestClient: a.testID != ""}
+	view := profileView{Profile: profile, Path: profilePath, DomainCatalog: domainServices, TestClient: testClient}
 	if profile.SetupRequired {
 		view.NeedsSetup = true
 		return view, nil
 	}
 	var activeSaved storedAccess
 	activeSavedErr := errors.New("no active access")
+	var migratedProfiles []keyProfileMeta
 	if profile.AccessID != "" {
-		activeSaved, activeSavedErr = loadStoredAccess(a.work, profile.AccessID)
-		view.NeedsSetup = activeSavedErr != nil
+		activeSaved, activeSavedErr = loadStoredAccess(workDir, profile.AccessID)
+		view.ExpiredOwner = errors.Is(activeSavedErr, errCertificateExpired) && activeSaved.Invite != "" && strings.HasPrefix(activeSaved.Connection.Server.Password, "owner:")
+		view.NeedsSetup = activeSavedErr != nil && !view.ExpiredOwner
 		view.CanShare = activeSavedErr == nil && activeSaved.Invite != ""
 		view.PresetHost = activeSaved.Connection.Server.Server
 		view.RelayPort = activeSaved.Connection.Server.Port
-		if activeSavedErr == nil {
-			if cert, _, certErr := parseHysteriaCertificate(activeSaved.Connection.Server.Certificate, activeSaved.Connection.Server.ServerName); certErr == nil {
+		if activeSavedErr == nil || view.ExpiredOwner {
+			if cert, _, certErr := parseHysteriaCertificate(activeSaved.Connection.Server.Certificate, activeSaved.Connection.Server.ServerName); certErr == nil || (cert != nil && view.ExpiredOwner) {
 				view.CertNotAfter = cert.NotAfter.UTC().Format("2006-01-02")
 				view.CertExpiringSoon = time.Until(cert.NotAfter) < 90*24*time.Hour
 			}
@@ -121,15 +135,15 @@ func (a *controller) viewProfile() (profileView, error) {
 					Port:    activeSaved.Connection.Server.Port,
 					IsOwner: &owner,
 				})
-				a.config.Profiles = append([]keyProfileMeta(nil), profile.Profiles...)
+				migratedProfiles = append([]keyProfileMeta(nil), profile.Profiles...)
 				view.Profile = profile
 			}
 		}
 	} else {
-		effective := a.effectiveConfig(profile)
+		effective := a.effectiveConfigFrom(profile, workDir, preset)
 		view.NeedsSetup = effective.DoH == "" || effective.HTTPSProxy == ""
 		if !view.NeedsSetup {
-			_, err := a.legacyShare(profile.DoHIP)
+			_, err := loadLegacyShare(workDir, profile.DoHIP)
 			view.CanShare = err == nil
 			view.CanPrepareShare = !view.CanShare && legacyShareID(profile.DoHIP) != ""
 		}
@@ -143,19 +157,19 @@ func (a *controller) viewProfile() (profileView, error) {
 		port := meta.Port
 		isOwner := false
 		if isActive {
-			if activeSavedErr == nil {
+			if activeSavedErr == nil || view.ExpiredOwner {
 				srv = activeSaved.Connection.Server.Server
 				port = activeSaved.Connection.Server.Port
 				isOwner = activeSaved.Invite != ""
 			}
 		} else if meta.IsOwner != nil && srv != "" && port > 0 {
 			// Avoid running DPAPI CryptUnprotectData on every inactive profile during UI refresh.
-			if _, statErr := os.Lstat(filepath.Join(a.work, "keys", meta.ID+".dpapi")); statErr != nil {
+			if _, statErr := os.Lstat(filepath.Join(workDir, "keys", meta.ID+".dpapi")); statErr != nil {
 				continue
 			}
 			isOwner = *meta.IsOwner
 		} else {
-			saved, loadErr := loadStoredAccess(a.work, meta.ID)
+			saved, loadErr := loadManagedOwner(workDir, meta.ID)
 			if loadErr != nil {
 				continue
 			}
@@ -166,10 +180,10 @@ func (a *controller) viewProfile() (profileView, error) {
 		rx, tx := meta.BytesRx, meta.BytesTx
 		lastConn := meta.LastConnectedAt
 		if isActive {
-			rx += a.trafficUnsavedRx
-			tx += a.trafficUnsavedTx
-			if a.state.ConnectedAt != "" {
-				lastConn = a.state.ConnectedAt
+			rx += unsavedRx
+			tx += unsavedTx
+			if connectedAt != "" {
+				lastConn = connectedAt
 			}
 		}
 		name := normalizeProfileName(meta.Name, net.JoinHostPort(srv, fmt.Sprintf("%d", port)))
@@ -192,6 +206,13 @@ func (a *controller) viewProfile() (profileView, error) {
 			view.ActiveBytesRx = item.BytesRx
 			view.ActiveBytesTx = item.BytesTx
 		}
+	}
+	if len(migratedProfiles) > 0 {
+		a.mu.Lock()
+		if a.config.AccessID == profile.AccessID && len(a.config.Profiles) == 0 {
+			a.config.Profiles = migratedProfiles
+		}
+		a.mu.Unlock()
 	}
 	return view, nil
 }
@@ -221,8 +242,8 @@ func (a *controller) shareAccessKey() (string, error) {
 	if err != nil || !strings.HasPrefix(guest.Server.Password, "friend:") {
 		return "", errors.New("сначала настройте общий доступ на своём сервере NetBridge")
 	}
-	guest.DNSDomains = c.DNSDomains
-	guest.ProxyDomains = selfHostedProxyDomains(c)
+	guest.DNSDomains = invitationDomains(c.DNSDomains)
+	guest.ProxyDomains = invitationDomains(selfHostedProxyDomains(c))
 	return encodeAccessKey(guest)
 }
 
@@ -235,12 +256,16 @@ func legacyShareID(ip string) string {
 	return hex.EncodeToString(digest[:16])
 }
 
-func (a *controller) legacyShare(ip string) (managedAccess, error) {
-	saved, err := loadStoredAccess(a.work, legacyShareID(ip))
+func loadLegacyShare(work, ip string) (managedAccess, error) {
+	saved, err := loadStoredAccess(work, legacyShareID(ip))
 	if err == nil && (saved.Connection.Server.Server != ip || !strings.HasPrefix(saved.Connection.Server.Password, "friend:")) {
 		err = errors.New("гостевой доступ относится к другому серверу")
 	}
 	return saved.Connection, err
+}
+
+func (a *controller) legacyShare(ip string) (managedAccess, error) {
+	return loadLegacyShare(a.work, ip)
 }
 
 func (a *controller) inspectSelfHost(request selfHostRequest, sharing bool) (uint64, error) {
@@ -320,10 +345,12 @@ func (a *controller) connectSelfHostNamed(request selfHostRequest, installation 
 		access := managedAccess{
 			Server: profiles.Owner, DNSDomains: c.DNSDomains, ProxyDomains: selfHostedProxyDomains(c),
 		}
-		friend := access
-		friend.Server = profiles.Friend
-		if err := testSelfHostAccessWithTools(ctx, c, friend, toolsDir); err != nil {
-			return result, nil, fmt.Errorf("проверка гостевого ключа: %w", err)
+		friend := managedAccess{
+			Server: profiles.Friend, DNSDomains: invitationDomains(c.DNSDomains), ProxyDomains: invitationDomains(selfHostedProxyDomains(c)),
+		}
+		probeErr := testSelfHostAccessWithTools(ctx, c, friend, toolsDir)
+		if probeErr != nil && sharing {
+			return result, nil, fmt.Errorf("проверка гостевого ключа: %w", probeErr)
 		}
 		if sharing {
 			result.Message = "Общий доступ настроен."
@@ -335,6 +362,10 @@ func (a *controller) connectSelfHostNamed(request selfHostRequest, installation 
 			return setupStatus{}, nil, err
 		}
 		result.Message = "Подключение настроено."
+		if probeErr != nil {
+			result.unverified = true
+			result.Message = "Профиль сохранён, но VPS недоступен. Проверьте UDP-порт и повторите подключение."
+		}
 		result.profileName = strings.TrimSpace(profileName)
 		return result, &storedAccess{Connection: access, Invite: invite}, nil
 	})
@@ -345,7 +376,7 @@ func (a *controller) removeSelfHost(request selfHostRequest) (uint64, error) {
 		return 0, errors.New("введите УДАЛИТЬ или DELETE для подтверждения")
 	}
 	return a.runSetup("Удаляем службы NetBridge с VPS…", func(ctx context.Context, c config, workDir, _ string) (setupStatus, *storedAccess, error) {
-		saved, err := loadStoredAccess(workDir, c.AccessID)
+		saved, err := loadManagedOwner(workDir, c.AccessID)
 		if err != nil || saved.Invite == "" {
 			return setupStatus{}, nil, errors.New("управление сервером доступно владельцу Self-Hosted")
 		}
@@ -380,7 +411,14 @@ func (a *controller) revokeSelfHostFriend(request selfHostRequest) (uint64, erro
 			return setupStatus{}, nil, errors.New("адрес операции отличается от сохранённого сервера")
 		}
 		digest := sha256.Sum256([]byte(server.Certificate))
-		response, err := runSelfHostCommand(ctx, request, "revoke", hex.EncodeToString(digest[:]))
+		action := "revoke"
+		if request.GuestAction != "" {
+			if (request.GuestAction != "issue" && request.GuestAction != "drop") || !guestNamePattern.MatchString(request.Guest) {
+				return setupStatus{}, nil, errors.New("некорректное имя гостя")
+			}
+			action = request.GuestAction
+		}
+		response, err := runSelfHostCommand(ctx, request, action, hex.EncodeToString(digest[:]))
 		if err != nil {
 			return setupStatus{}, nil, err
 		}
@@ -388,12 +426,23 @@ func (a *controller) revokeSelfHostFriend(request selfHostRequest) (uint64, erro
 		if err != nil {
 			return setupStatus{}, nil, err
 		}
+		if action == "drop" {
+			return setupStatus{Message: "Персональный доступ отозван.", shareOnly: true, personal: true, Complete: true}, nil, nil
+		}
 		friend := managedAccess{
-			Server: profiles.Friend, DNSDomains: c.DNSDomains, ProxyDomains: selfHostedProxyDomains(c),
+			Server: profiles.Friend, DNSDomains: invitationDomains(c.DNSDomains), ProxyDomains: invitationDomains(selfHostedProxyDomains(c)),
+		}
+		if action == "issue" {
+			friend.ExpiresAt = profiles.ExpiresAt
+			friend.MaxUpMbps = request.GuestMaxUpMbps
+			friend.MaxDownMbps = request.GuestMaxDownMbps
 		}
 		invite, err := encodeAccessKey(friend)
 		if err != nil {
 			return setupStatus{}, nil, err
+		}
+		if action == "issue" {
+			return setupStatus{Message: "Персональный ключ создан. Сохраните его сейчас.", shareOnly: true, personal: true, personalKey: invite, Complete: true}, nil, nil
 		}
 		updated := saved
 		updated.Invite = invite
@@ -418,7 +467,7 @@ func (a *controller) rotateSelfHostCert(request selfHostRequest) (uint64, error)
 		if c.AccessID == "" {
 			return setupStatus{}, nil, errors.New("обновление сертификата доступно владельцу Self-Hosted")
 		}
-		saved, err := loadStoredAccess(workDir, c.AccessID)
+		saved, err := loadManagedOwner(workDir, c.AccessID)
 		if err != nil || saved.Invite == "" {
 			return setupStatus{}, nil, errors.New("обновление сертификата доступно владельцу Self-Hosted")
 		}
@@ -436,10 +485,11 @@ func (a *controller) rotateSelfHostCert(request selfHostRequest) (uint64, error)
 			return setupStatus{}, nil, err
 		}
 		ownerAccess := managedAccess{
-			Server: profiles.Owner, DNSDomains: c.DNSDomains, ProxyDomains: selfHostedProxyDomains(c),
+			Server: profiles.Owner, DNSDomains: c.DNSDomains, ProxyDomains: c.ProxyDomains,
 		}
-		friendAccess := ownerAccess
-		friendAccess.Server = profiles.Friend
+		friendAccess := managedAccess{
+			Server: profiles.Friend, DNSDomains: invitationDomains(c.DNSDomains), ProxyDomains: invitationDomains(selfHostedProxyDomains(c)),
+		}
 		invite, err := encodeAccessKey(friendAccess)
 		if err != nil {
 			return setupStatus{}, nil, err
@@ -460,8 +510,18 @@ func (a *controller) rotateSelfHostCert(request selfHostRequest) (uint64, error)
 }
 
 func (a *controller) importAccessKeyNamed(name, key string) (uint64, error) {
+	return a.importInvitation(name, key, false)
+}
+
+func (a *controller) importInvitation(name, key string, connectionOnly bool) (uint64, error) {
 	access, err := decodeAccessKey(key)
 	if err != nil {
+		return 0, err
+	}
+	if connectionOnly {
+		access.DNSDomains, access.ProxyDomains = "", ""
+	}
+	if _, err := reviewInvitation(access); err != nil {
 		return 0, err
 	}
 	cleanName := normalizeProfileName(name, "")
@@ -544,6 +604,7 @@ func (a *controller) runProfileSetupInternal(message string, mode setupMode, del
 			result, access, err = run(ctx, c, workDir, toolsDir)
 		}
 		var workerToClose *tunWorker
+		toolsReady := installed(toolsDir, singBox) && installed(toolsDir, wintun)
 		a.mu.Lock()
 		if err == nil && a.ctx.Err() == nil && (access != nil || result.eraseLocal || result.deleteProfileID != "" || result.resumeLegacy) {
 			switch {
@@ -604,7 +665,7 @@ func (a *controller) runProfileSetupInternal(message string, mode setupMode, del
 		a.state.Setup = result
 		a.taskDone = nil
 		a.state.Task = ""
-		a.refreshToolsLocked()
+		a.toolsTUN = toolsReady
 		a.notifyLocked()
 		a.mu.Unlock()
 		if workerToClose != nil {
@@ -746,6 +807,10 @@ func (a *controller) switchProfile(id string) error {
 		return nil
 	}
 	saved, err := loadStoredAccess(a.work, id)
+	repair := a.run == nil && errors.Is(err, errCertificateExpired) && expiredOwner(saved)
+	if repair {
+		err = nil
+	}
 	if err != nil {
 		return err
 	}
@@ -769,7 +834,7 @@ func (a *controller) switchProfile(id string) error {
 			Port:   srv.Port,
 		})
 	}
-	if err := next.validate(); err != nil {
+	if err := next.validate(); err != nil && !(repair && errors.Is(err, errCertificateExpired)) {
 		return err
 	}
 	if err := a.archiveKeySettings(diskCfg); err != nil {
@@ -878,6 +943,9 @@ func (a *controller) deleteProfileLocked(id string) (*tunWorker, error) {
 		}
 	}
 	c.Profiles = remaining
+	if c.BackupAccessID == id {
+		c.BackupAccessID = ""
+	}
 
 	deletingActive := c.AccessID == id
 	closeWorker := false
@@ -887,6 +955,9 @@ func (a *controller) deleteProfileLocked(id string) (*tunWorker, error) {
 			if saved, loadErr := loadStoredAccess(a.work, candidate.ID); loadErr == nil {
 				c = configWithSavedKey(c, candidate.ID, saved)
 				c.Profiles = remaining
+				if c.BackupAccessID == id || c.BackupAccessID == candidate.ID {
+					c.BackupAccessID = ""
+				}
 				switched = true
 				break
 			}
@@ -936,8 +1007,17 @@ func (a *controller) eraseAccessLocked() (*tunWorker, error) {
 	c, id := previous, legacyShareID(previous.DoHIP)
 	c.Transport, c.DNSEnabled = "global", true
 	c.AccessID, c.Access = "", nil
-	c.Profiles = nil
-	c.SetupRequired = true
+	c.HTTPSProxy = ""
+	if u, err := url.Parse(c.DoH); err != nil || u.User != nil || u.Path != "/dns-query" || u.RawQuery != "" || u.Fragment != "" {
+		c.DoH, c.DoHIP = "", ""
+	}
+	for _, meta := range previous.Profiles {
+		if saved, e := loadStoredAccess(a.work, meta.ID); e == nil {
+			c = configWithSavedKey(c, meta.ID, saved)
+			break
+		}
+	}
+	c.SetupRequired = c.AccessID == ""
 	if err := saveConfig(a.profile, c); err != nil {
 		return nil, err
 	}
@@ -971,7 +1051,8 @@ func configWithAccess(c config, access managedAccess) config {
 	c.DNSEnabled = true
 	c.UDPEnabled = true
 	c.SetupRequired = false
-	c.HTTPSProxy, c.DoH, c.PlainDoH, c.DoHIP = "", "", "", ""
+	c.HTTPSProxy, c.DoH, c.DoHIP = "", "", ""
+	c.HTTP3Enabled = false
 	c.DNSDomains, c.ProxyDomains = access.DNSDomains, access.ProxyDomains
 	c.UDP, c.DiscordUDP, c.Access = nil, nil, &access
 	return c
@@ -1014,6 +1095,7 @@ func probeSelfHost(ctx context.Context, c config, toolsDirectory string) error {
 	}
 	c.HTTPPort = listener.Addr().(*net.TCPAddr).Port
 	listener.Close()
+	c.localSecret = newAccessID()
 	settings, err := c.tunnelConfig(c.HTTPPort, false)
 	if err != nil {
 		return err
@@ -1066,4 +1148,17 @@ func probeSelfHost(ctx context.Context, c config, toolsDirectory string) error {
 		return fmt.Errorf("проверьте доступность UDP/%d до VPS и ключ: %w", c.Access.Server.Port, err)
 	}
 	return nil
+}
+
+func expiredOwner(saved storedAccess) bool {
+	return saved.Invite != "" && strings.HasPrefix(saved.Connection.Server.Password, "owner:")
+}
+
+// Expired identity can authorize an SSH-verified repair, never data-plane use.
+func loadManagedOwner(work, id string) (storedAccess, error) {
+	saved, err := loadStoredAccess(work, id)
+	if errors.Is(err, errCertificateExpired) && expiredOwner(saved) {
+		return saved, nil
+	}
+	return saved, err
 }

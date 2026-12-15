@@ -4,6 +4,26 @@ All notable changes to NetBridge are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-15
+
+Reliability, security, routing accuracy, and playback stability release (`NetBridge-0.2.0-win-x64-setup.exe`, `NetBridge-0.2.0-win-x64.zip`, `sbom.cdx.json`, `SHA256SUMS.txt`).
+
+### Routing, Stability & Playback
+- **TikTok & YouTube Reliability:** Removed Hysteria 2 `fastOpen: true` on Self-Hosted VPS (eliminating `TCPFastOpenActiveFail` SYN stalls and Akamai video chunk resets on `v16-webapp-prime.tiktok.com`), switched `dnsproxy` to a consistent primary Cloudflare HTTP/3 DoH upstream (`1.1.1.1`) with Quad9 (`9.9.9.10`, `dns10.quad9.net`) as `--fallback` and natural CDN TTL refresh via `--cache-optimistic`, and added a FakeIP `UDP/443` reject fast-path before `sniff` so Chrome/Edge HTTP/3 QUIC falls back immediately to TCP/HTTP2 without waiting on fragmented post-quantum ClientHello reassembly (`sniff` default timeout raised to `100ms` for non-FakeIP flows).
+- **Full VPS & Strict Routing:** Pinned `smart-tcp` TCP/443 flows with `override_address` so real-IP/DoH connections cannot leak direct, added non-443 TCP private-DNS routing (`direct-private-dns`), optional fail-closed `strictSelected` mode, custom process/CIDR routes (`routeProcesses`, `routeCidrs`), configurable `mtu`, `sniffTimeoutMs`, `extraSniffPorts`, `allowedTcpPorts`, and Hysteria bandwidth overrides (`upMbps`, `downMbps`).
+- **FakeIP Lifecycle & IPv6 Detection:** Rotating 8-generation disjoint `/18` IPv4 and `/116` IPv6 FakeIP pools (`fakeip.generation`) to bound memory and prevent cross-reconnect reuse, stale FakeIP local rejection before `sniff`, and kernel-route-verified physical IPv6 detection with automatic live change monitoring.
+- **Backup VPS Failover:** Optional independent secondary Self-Hosted VPS (`backupAccessId`) integrated into `urltest` failover alongside primary relay sessions.
+
+### Connection Health, Recovery & Windows Integration
+- **Separate Health Verification:** Independent adapter, DNS, TCP, UDP (RFC 5389 STUN over SOCKS5 UDP), and VPS reachability checks on connect and during periodic/interface-change background monitoring, surfacing degraded states visibly on the dashboard without masking failures.
+- **Crash-Safe WinINet & Uninstall/Upgrade Safety:** Opt-out `keepSystemProxy` option, `HKCU\...\RunOnce` crash-recovery registration for interrupted WinINet proxy sessions, `WM_QUERYENDSESSION`/`WM_ENDSESSION` shutdown teardown, graceful `NetBridge.Quit` (`wParam=1`) from installer/uninstaller with extended cleanup timeouts and UAC-cancel preservation, and automatic client self-check with rollback on failed in-app upgrades.
+- **Resilient Recovery & UI Responsiveness:** Exponential backoff with jitter (up to 4 retries) decoupled from traffic statistics persistence, plus moving DPAPI/config validation off the controller mutex.
+
+### Security, Guest Access & Server Operations
+- **Individual Guest Keys:** Per-guest credentials (`guest-<id>`), independent issue/revoke/rotate, TTL expiration (`expiresAt`), and owner-assigned bandwidth limits (`maxUpMbps`, `maxDownMbps`) with full backward compatibility for existing `owner`/`friend` profiles.
+- **Transactional Server Provisioning & Policy Sync:** Staged atomic operations with verified rollback for Self-Hosted install/reinstall/upgrade/certificate rotation (`server/selfhost/install.py`), removal of legacy unowned sysctl/journald drop-ins, and versioned atomic Full VPS SmartDNS + Hysteria ACL publishing (`server/publish.py`) with distinct `saved` / `published` / `applied` UI status.
+- **Supply Chain & Hardening:** Profile `schemaVersion: 1` with legacy migration, optional local proxy authentication (`lockLocalProxy`), multi-key Ed25519 update verification (`update_windows.go`, `scripts/signupdate.go`), Authenticode signing hook (`scripts/SignArtifact.ps1`), and bounded concurrency/metrics on `server/smartdns` and `server/hysteria-dns`.
+
 ## [0.1.0] - 2026-12-15
 
 Initial public Windows release (`NetBridge-0.1.0-win-x64-setup.exe`, `NetBridge-0.1.0-win-x64.zip`, `sbom.cdx.json`, `SHA256SUMS.txt`).

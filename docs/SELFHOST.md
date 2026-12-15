@@ -29,22 +29,22 @@ When you deploy from NetBridge (**Get started → Configure your VPS**):
 6. **Hardened Systemd Units:**
    - Installs `/etc/systemd/system/netbridge-selfhost.service` and `netbridge-selfhost-dns.service` using `DynamicUser=yes`, `LoadCredential=`, `HYSTERIA_LOG_LEVEL=error`, `HYSTERIA_DISABLE_UPDATE_CHECK=1`, `StandardOutput=null`/`StandardError=null` on `dnsproxy`, `ProtectSystem=strict`, `SystemCallFilter`, `UMask=0077`, `LimitNOFILE=4096+`, and automatically strips `CAP_NET_BIND_SERVICE` when the relay port is `>= 1024`.
    - Uses `/run/credentials/netbridge-selfhost.service/config.json` (avoiding systemd 251+ `%d` specifiers so Ubuntu 22.04 and Debian 11 work out of the box).
-7. **Firewall, Network Tuning & Log Limits:**
-   - Automatically opens IPv4 `{port}/udp` in `ufw` (without overwriting existing rules or enabling `ufw` if inactive, tagged `NetBridge Self-Hosted <port>`) or the active interface zone in `firewalld` if active, and records ownership so uninstalling removes only rules NetBridge created (with `firewall-offline-cmd` fallback if `firewalld` is stopped).
-   - With neither firewall manager active, the client displays a persistent warning banner with the UDP port to allow in the VPS firewall.
-   - Applies best-effort high-throughput network tuning in `/etc/sysctl.d/99-netbridge-udp.conf` (`16 MB` `rmem_max`/`wmem_max` & TCP max buffers, `1 MB` `rmem_default`/`wmem_default` for UDP/WebRTC sockets, `netdev_max_backlog=4096`, `fq` + `bbr` when supported by the kernel with live `tc qdisc replace`, `tcp_mtu_probing=1`, `tcp_slow_start_after_idle=0`, `tcp_fastopen=3`), configures Hysteria 2 `fastOpen: true` on `public-v4` and high-throughput QUIC receive windows (`16 MB` stream / `32 MB` connection), configures `dnsproxy` with parallel HTTP/3 DoH (`--upstream-mode=parallel --http3 --ipv6-disabled --cache-min-ttl=60 --cache-optimistic`, Cloudflare `1.1.1.1` + Quad9 unfiltered `9.9.9.10`, fallback `dns10.quad9.net`), and caps `systemd-journald` disk usage (`200M` / `14day`) in `/etc/systemd/journald.conf.d/99-netbridge-limit.conf`. All managed sysctl and journald drop-ins are rolled back on failure and removed cleanly on uninstall without overwriting operator edits.
-8. **End-to-End Verification:** NetBridge probes the live UDP relay from Windows using verified binaries staged in an isolated temporary directory before saving encrypted owner credentials via DPAPI.
+7. **Firewall and recovery**
+   - Open the chosen UDP port manually by default. Explicit firewall management can add a broad rule in UFW or firewalld. Check provider rules separately.
+   - The installer leaves global network and journald tuning alone. It does not undo previously applied runtime tuning.
+   - If installation, reinstallation or certificate rotation is interrupted, reconnect over SSH in the wizard and select recovery. Preserve the private pending directory until rollback finishes.
+8. **Verification** — An isolated Windows probe checks access. Owner credentials can be saved with a warning if the probe fails. Check ingress and retry before sharing.
 
 ## Managing an Existing Installation
 
 Updating the desktop from GitHub does not redeploy the VPS. Manage server components separately. Check both units using `systemctl is-active netbridge-selfhost netbridge-selfhost-dns`. The relay requires the local DNS unit. The DNS unit can therefore be active without being enabled independently.
 
 - **Attach from another PC:** Run the Self-Hosted wizard against the same VPS and select **Connect to existing setup**.
-- **Reinstall / Upgrade services:** Confirm with `REINSTALL` (or `ПЕРЕУСТАНОВИТЬ`). Binaries and unit files are updated atomically with automatic rollback on failure while preserving existing certificates and owner/guest passwords.
+- **Reinstall** — Confirm with REINSTALL or ПЕРЕУСТАНОВИТЬ. Files are replaced individually with a recovery journal. Expect service interruption.
 - **Rotate TLS Certificate:** Go to **Settings → Server configuration → Rotate TLS certificate on VPS** (`rotate-cert` action) to generate a fresh 5-year ECDSA P-256 certificate on the VPS and update your local profile (share the updated guest key afterward). NetBridge warns automatically when fewer than 90 days remain.
 - **Share Guest Access:** Go to **Settings → Share connection → Generate key** to copy a `netbridge://v1/…` key (excluded from Windows Clipboard History / Cloud Sync) or save a `.netbridge` file.
-- **Revoke Guest Key:** Go to **Settings → Share connection → Revoke guest key**, authenticate over SSH, and NetBridge rotates the `friend` password on the VPS immediately without interrupting the owner's credentials.
-- **Uninstall from VPS:** Go to **Settings → Server configuration → Remove NetBridge services from VPS** and confirm with `DELETE` (or `УДАЛИТЬ`). Services are stopped/disabled, owned firewall rules and sysctl config are cleaned up, and `/etc/netbridge-selfhost` and `/opt/netbridge-selfhost` are removed without touching other services on the VPS.
+- **Revocation & Guest Controls:** Rotate the shared `friend` password or issue and revoke individual `guest-<id>` credentials separately with optional expiration (`expiresDays`, default 30 days, tracked in `/etc/netbridge-selfhost/guests.json` and pruned automatically) and bandwidth caps (`maxUpMbps`/`maxDownMbps`). Keep the guest ID for revocation. Account and certificate updates are wrapped in a `SIGHUP`-resilient recovery transaction; relay restarts briefly interrupt active sessions. Treat every exported key as a password.
+- **Uninstall from VPS** — Confirm with DELETE or УДАЛИТЬ. Review any legacy system-wide settings and provider rules separately.
 
 ## Coexistence with Other Services
 
@@ -56,7 +56,7 @@ It does not modify Nginx, Apache, Caddy, SSH, or TCP ports, and can run alongsid
 
 ## Multi-session QUIC resilience & parallel DNS
 
-Every Self-Hosted client session maintains 3 independent Hysteria 2 QUIC candidates (`urltest`, `3 s` TLS handshake budget, `90 s` periodic health checks, `15 ms` tolerance, `interrupt_exist_connections: false`) against the configured VPS UDP port. If an ISP or NAT blackholes or throttles an individual UDP 5-tuple flow, `sing-box` automatically selects and keeps open a healthy session without dropping existing streams.
+Every Self-Hosted client session maintains 3 independent Hysteria 2 QUIC candidates (`urltest`, `3 s` TLS handshake budget, `90 s` periodic health checks, `15 ms` tolerance, `interrupt_exist_connections: false`) against the configured VPS UDP port. If an ISP or NAT blackholes or throttles an individual UDP 5-tuple flow, `sing-box` automatically selects and keeps open a healthy session without dropping existing streams. Optionally, users who manage a second independent Self-Hosted VPS can assign it as a backup failover node (`backupAccessId`) in **Server & keys**, adding 2 independent backup candidates and automatic DNS failover without requiring a second server for single-VPS deployments.
 
 For diagnostics, an HTTP proxy client bound to `127.0.0.2`, `127.0.0.3`, or `127.0.0.4` targets candidate 1, 2, or 3 directly, while normal `127.0.0.1` and TUN traffic uses automatic selection.
 

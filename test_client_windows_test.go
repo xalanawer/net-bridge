@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -121,7 +122,7 @@ func TestPrepareSharingKeepsLegacyConnectionAndUsesCurrentRoutes(t *testing.T) {
 	guest := sampleAccess(t)
 	profile := config{Transport: "global", HTTPPort: 8080, SOCKSPort: 1080,
 		DoH: "https://dns.example.com/dns-query", DoHIP: guest.Server.Server, HTTPSProxy: "https://local:fixture@proxy.example.net",
-		DNSDomains: "selected.example.net", ProxyDomains: "proxied.example.net"}
+		DNSDomains: "selected.example.net", ProxyDomains: "# private notes\nproxied.example.net"}
 	if err := saveConfig(path, profile); err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +159,7 @@ func TestPrepareSharingKeepsLegacyConnectionAndUsesCurrentRoutes(t *testing.T) {
 	}
 	exported, err := decodeAccessKey(key)
 	if err != nil || exported.Server != guest.Server || exported.DNSDomains != profile.DNSDomains ||
-		exported.ProxyDomains != selfHostedProxyDomains(profile) {
+		exported.ProxyDomains != invitationDomains(selfHostedProxyDomains(profile)) || strings.Contains(exported.ProxyDomains, "#") {
 		t.Fatal("the generated guest key did not include the current routes")
 	}
 }

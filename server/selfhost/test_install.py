@@ -78,7 +78,6 @@ class ExistingInstallationTest(unittest.TestCase):
               patch.object(install, "dnsproxy_binary", return_value=b"new dnsproxy"),
               patch.object(install, "check_policy"),
               patch.object(install, "check_systemd_version", return_value=255),
-              patch.object(install, "configure_udp_buffers", return_value={}),
               patch.object(install, "apply_selinux_context"),
               patch.object(install, "local_ipv4_addresses", return_value=set()),
               patch.object(install, "command", return_value=SimpleNamespace(returncode=0, stdout="")),
@@ -107,14 +106,13 @@ class ExistingInstallationTest(unittest.TestCase):
               patch.object(install, "dnsproxy_binary", return_value=b"new dnsproxy"),
               patch.object(install, "check_policy"),
               patch.object(install, "check_systemd_version", return_value=255),
-              patch.object(install, "configure_udp_buffers", return_value={"rmem_max": 65536}),
-              patch.object(install, "rollback_udp_buffers") as undo_buffers,
               patch.object(install, "apply_selinux_context"),
               patch.object(install, "local_ipv4_addresses", return_value=set()),
               patch.object(install, "command", side_effect=systemctl)):
             with self.assertRaisesRegex(RuntimeError, "new service failed"):
                 install.reinstall(request)
-        undo_buffers.assert_called_once_with({"rmem_max": 65536})
+        self.assertFalse(install.SYSCTL_CONF.exists())
+        self.assertFalse(install.JOURNALD_CONF.exists())
         self.assertEqual(original, self.snapshot())
         self.assertEqual(commands[-1], ("systemctl", "start", install.DNS_SERVICE, install.SERVICE))
 
@@ -137,7 +135,6 @@ class ExistingInstallationTest(unittest.TestCase):
               patch.object(install, "dnsproxy_binary", return_value=b"new dnsproxy"),
               patch.object(install, "check_policy"),
               patch.object(install, "check_systemd_version", return_value=255),
-              patch.object(install, "configure_udp_buffers", return_value={}),
               patch.object(install, "apply_selinux_context"),
               patch.object(install, "local_ipv4_addresses", return_value=set()),
               patch.object(install, "command", return_value=SimpleNamespace(returncode=0, stdout="")),
@@ -211,11 +208,11 @@ class ExistingInstallationTest(unittest.TestCase):
         self.assertIn("StandardOutput=null", dns_unit)
         self.assertIn("StandardError=null", dns_unit)
         self.assertIn("LimitNOFILE=4096", dns_unit)
-        self.assertIn("https://9.9.9.10/dns-query", dns_unit)
-        self.assertIn("--upstream-mode=parallel", dns_unit)
+        self.assertIn("--fallback=https://9.9.9.10/dns-query", dns_unit)
+        self.assertNotIn("--upstream-mode=parallel", dns_unit)
         self.assertIn("--http3", dns_unit)
         self.assertIn("--ipv6-disabled", dns_unit)
-        self.assertIn("--cache-min-ttl=60", dns_unit)
+        self.assertNotIn("--cache-min-ttl=60", dns_unit)
 
     def test_prepare_unit_strips_cap_net_bind_service_for_high_ports(self):
         here = Path(__file__).parent
@@ -320,24 +317,84 @@ class ExistingInstallationTest(unittest.TestCase):
 
     def test_journald_limits_create_and_preserve_operator_edits(self):
         with patch.object(install, "command") as run:
-            self.assertTrue(install.configure_journald_limits())
+            install.JOURNALD_CONF.parent.mkdir(parents=True, exist_ok=True)
+            install.JOURNALD_CONF.write_text(install.JOURNALD_CONTENT)
             self.assertTrue(install.JOURNALD_CONF.is_file())
             self.assertIn("SystemMaxUse=200M", install.JOURNALD_CONF.read_text(encoding="utf-8"))
-            self.assertFalse(install.configure_journald_limits())
             install.remove_managed_journald()
             self.assertFalse(install.JOURNALD_CONF.exists())
             install.JOURNALD_CONF.parent.mkdir(parents=True, exist_ok=True)
             install.JOURNALD_CONF.write_text("[Journal]\nSystemMaxUse=500M\n", encoding="utf-8")
             install.remove_managed_journald()
             self.assertTrue(install.JOURNALD_CONF.exists())
-            self.assertTrue(run.called)
+            run.assert_not_called()
+
+    def test_interrupted_rotation_retries_only_with_same_identity(self):
+        self.create_installed()
+        before = self.snapshot()
+        endpoint = install.managed_endpoint(self.request)
+        install.begin_change(endpoint, "rotate-cert", [install.SERVICE])
+        (self.root / "server.key").write_bytes(b"partial")
+        self.assertEqual(install.discover(self.request)["kind"], "pending")
+        with patch.object(install, "command") as run:
+            with self.assertRaises(RuntimeError):
+                install.recover({**self.request, "port": self.port + 1})
+            run.assert_not_called()
+            run.side_effect = OSError("service unavailable")
+            with self.assertRaises(OSError):
+                install.recover(self.request)
+            self.assertTrue(install.pending_change())
+            run.side_effect = None
+            self.assertEqual(install.recover(self.request)["kind"], "managed")
+        self.assertIsNone(install.pending_change())
+        self.assertEqual(self.snapshot(), before)
+
+    def test_recovery_rejects_corrupted_backup_before_stopping(self):
+        self.create_installed()
+        install.begin_change(install.managed_endpoint(self.request), "rotate-cert", [])
+        (install.recovery_dir() / "1").write_bytes(b"corrupted")
+        with patch.object(install, "command") as run, self.assertRaises(RuntimeError):
+            install.rollback_change()
+        run.assert_not_called()
+        self.assertTrue(install.pending_change())
+
+    def test_recovery_never_deletes_operator_changes(self):
+        self.create_installed()
+        state = install.begin_change(install.managed_endpoint(self.request), "install", [])
+        cert = self.root / "server.crt"
+        state["created"][str(cert)] = [cert.stat().st_ino, hashlib.sha256(cert.read_bytes()).hexdigest()]
+        install.save_change(state)
+        cert.write_bytes(b"operator")
+        with self.assertRaises(RuntimeError):
+            install.rollback_change()
+        self.assertEqual(cert.read_bytes(), b"operator")
+
+    def test_independent_guest_credentials(self):
+        self.create_installed()
+        def accounts():
+            return json.loads((self.root / "config.json").read_text())["auth"]["userpass"]
+        def guest(action, name):
+            return install.revoke_friend({**self.request, "action": action, "guest": name})
+        with patch.object(install, "command"), patch.object(install, "wait_ready"):
+            result = guest("issue", "fred")
+            self.assertEqual(result["friend"]["password"], "guest-fred:" + accounts()["guest-fred"])
+            guest("issue", "mary")
+            with self.assertRaises(RuntimeError):
+                guest("issue", "fred")
+            with self.assertRaises(RuntimeError):
+                guest("drop", "bad:id")
+            mary = accounts()["guest-mary"]
+            guest("drop", "fred")
+            self.assertEqual(accounts(), {**self.accounts, "guest-mary": mary})
+            install.revoke_friend(self.request)
+            self.assertEqual(accounts()["guest-mary"], mary)
 
     def test_make_config_includes_high_throughput_quic_windows(self):
         cfg = install.make_config(self.address, self.port, (), self.accounts)
         self.assertEqual(cfg["quic"]["initStreamReceiveWindow"], 16777216)
         self.assertEqual(cfg["quic"]["initConnReceiveWindow"], 33554432)
         self.assertFalse(cfg["quic"]["disablePathMTUDiscovery"])
-        self.assertTrue(cfg["outbounds"][0]["direct"]["fastOpen"])
+        self.assertNotIn("fastOpen", cfg["outbounds"][0]["direct"])
 
     def test_ufw_avoids_partial_matches(self):
         rules = ["ufw allow 9443/udp", "ufw allow proto udp from any to any port 4433",
@@ -422,7 +479,6 @@ class ExistingInstallationTest(unittest.TestCase):
               patch.object(install, "generate_certificate", side_effect=fake_cert),
               patch.object(install, "certificate_not_after", return_value=""),
               patch.object(install, "check_policy"),
-              patch.object(install, "configure_udp_buffers", return_value={}),
               patch.object(install, "apply_selinux_context"),
               patch.object(install, "local_ipv4_addresses", return_value=set()),
               patch.object(install, "wait_ready", side_effect=[RuntimeError("slow DNS"), None, None]),
@@ -455,7 +511,7 @@ class ExistingInstallationTest(unittest.TestCase):
         with patch.object(install, "ufw_added_lines", return_value=["ufw allow proto udp from any to 0.0.0.0/0 port 443"]):
             self.assertTrue(install.ufw_has_port_rule(443))
 
-    def test_install_ufw_rollback_failure_still_cleans_files_and_sysctl(self):
+    def test_install_ufw_rollback_failure_retains_recovery_state(self):
         def fake_cert(ip, cert, key):
             cert.write_bytes(b"fixture")
             key.write_bytes(b"fixture-key")
@@ -473,7 +529,7 @@ class ExistingInstallationTest(unittest.TestCase):
                 raise RuntimeError("start failed")
             return SimpleNamespace(returncode=0, stdout="")
 
-        request = {**self.request, "units": {
+        request = {**self.request, "openFirewall": True, "units": {
             unit: (Path(__file__).parent / unit).read_text(encoding="utf-8")
             for unit in (install.SERVICE, install.DNS_SERVICE)
         }}
@@ -486,15 +542,13 @@ class ExistingInstallationTest(unittest.TestCase):
               patch.object(install, "dnsproxy_binary", return_value=b"fixture"),
               patch.object(install, "generate_certificate", side_effect=fake_cert),
               patch.object(install, "check_policy"),
-              patch.object(install, "configure_udp_buffers", return_value={"rmem_max": 212992}),
-              patch.object(install, "rollback_udp_buffers") as undo_sysctl,
               patch.object(install, "apply_selinux_context"),
               patch.object(install, "local_ipv4_addresses", return_value=set()),
               patch.object(install, "command", side_effect=fake_command)):
-            with self.assertRaisesRegex(RuntimeError, "start failed"):
+            with patch.object(install,"owns_firewall_rule",return_value=True), self.assertRaisesRegex(RuntimeError,"ufw rollback failure"):
                 install.install(request)
-        undo_sysctl.assert_called_once_with({"rmem_max": 212992})
-        self.assertFalse(install.any_managed_artifact())
+        self.assertFalse(install.SYSCTL_CONF.exists())
+        self.assertEqual(install.discover(request)["kind"],"pending")
 
     def test_check_managed_paths_rejects_world_readable_private_files(self):
         self.create_installed()

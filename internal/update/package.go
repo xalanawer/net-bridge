@@ -22,6 +22,7 @@ const MaxArchive = 32 << 20
 const maxExpanded = 64 << 20
 const MaxSignature = 160
 const ArchiveName = "NetBridge.zip"
+const DigestName = "NetBridge.digest"
 const SignatureName = "NetBridge.sig"
 
 var ErrPackage = errors.New("invalid signed update")
@@ -62,7 +63,68 @@ func Compare(candidate, current string) (int, error) {
 }
 
 func message(ver string, data []byte) []byte {
-	return []byte(fmt.Sprintf("NetBridge/windows-amd64/v1\n%s\n%x\n", ver, sha256.Sum256(data)))
+	digest := sha256.Sum256(data)
+	return digestMessage(ver, digest[:])
+}
+
+func digestMessage(ver string, digest []byte) []byte {
+	return []byte(fmt.Sprintf("NetBridge/windows-amd64/v1\n%s\n%x\n", ver, digest))
+}
+
+// ParsePublicKeys parses one or more base64-encoded Ed25519 public keys
+// (one per line, ignoring empty lines and '#' comments) to enable zero-downtime
+// trusted signing-key rotation across releases.
+func ParsePublicKeys(raw string) ([]ed25519.PublicKey, error) {
+	var keys []ed25519.PublicKey
+	for _, line := range strings.Split(raw, "\n") {
+		s := strings.TrimSpace(line)
+		if s == "" || strings.HasPrefix(s, "#") {
+			continue
+		}
+		pub, err := base64.StdEncoding.Strict().DecodeString(s)
+		if err != nil || len(pub) != ed25519.PublicKeySize {
+			return nil, ErrPackage
+		}
+		keys = append(keys, ed25519.PublicKey(pub))
+	}
+	if len(keys) == 0 {
+		return nil, ErrPackage
+	}
+	return keys, nil
+}
+
+// VerifyDigestAny authenticates the announcement against any trusted key.
+func VerifyDigestAny(keys []ed25519.PublicKey, sig, digest []byte) error {
+	for _, k := range keys {
+		if VerifyDigest(k, sig, digest) == nil {
+			return nil
+		}
+	}
+	return ErrPackage
+}
+
+// VerifyAny verifies the archive signature against any trusted key.
+func VerifyAny(keys []ed25519.PublicKey, sig, data []byte) (string, error) {
+	for _, k := range keys {
+		if ver, err := Verify(k, sig, data); err == nil {
+			return ver, nil
+		}
+	}
+	return "", ErrPackage
+}
+
+// VerifyDigest authenticates only the announcement. Verify still checks the
+// entire ZIP before installing, including when a digest sidecar exists.
+func VerifyDigest(pub ed25519.PublicKey, sig, digest []byte) error {
+	ver, err := SignatureVersion(sig)
+	if err != nil || len(pub) != ed25519.PublicKeySize || len(digest) != sha256.Size {
+		return ErrPackage
+	}
+	raw, err := base64.StdEncoding.Strict().DecodeString(string(sig[len(ver)+1 : len(sig)-1]))
+	if err != nil || !ed25519.Verify(pub, digestMessage(ver, digest), raw) {
+		return ErrPackage
+	}
+	return nil
 }
 
 func Sign(key ed25519.PrivateKey, ver string, data []byte) ([]byte, error) {

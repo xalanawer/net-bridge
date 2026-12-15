@@ -33,6 +33,7 @@ PRIVATE_FILES = (
     "AUDIT_REPORT.md",
     "FINAL_VERIFICATION_REPORT.md",
     "NetBridge.sig",
+    "NetBridge.digest",
     "client.json",
     "dist/*",
     "server/smartdns/routes.json",

@@ -11,11 +11,14 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
+
+var routeProcessPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$`)
 
 const tunnelName = "NetBridge"
 const tunnelAddress = "172.29.164.1"
@@ -125,9 +128,38 @@ func (c config) tunnelConfigWithAntigravity(probePort int, ipv6 bool, antigravit
 }
 
 func (c config) tunnelConfigWithOptions(probePort int, ipv6 bool, antigravityPort int, cacheFile string) ([]byte, error) {
+	if c.MTU != 0 && (c.MTU < 1280 || c.MTU > 1500) {
+		return nil, errors.New("MTU должен быть от 1280 до 1500")
+	}
+	if c.SniffTimeoutMS < 0 || c.SniffTimeoutMS > 1000 || len(c.ExtraSniffPorts) > 32 {
+		return nil, errors.New("неверные настройки распознавания протокола")
+	}
+	for _, port := range c.ExtraSniffPorts {
+		if port < 1 || port > 65535 {
+			return nil, errors.New("неверный порт распознавания")
+		}
+	}
+	if len(c.AllowedTCPPorts) > 64 {
+		return nil, errors.New("слишком много разрешённых TCP-портов")
+	}
+	for _, port := range c.AllowedTCPPorts {
+		if port < 1 || port > 65535 {
+			return nil, errors.New("неверный разрешённый TCP-порт")
+		}
+	}
+	customProcesses, customCIDRs, err := c.validatedCustomRoutes()
+	if err != nil {
+		return nil, err
+	}
+	if c.UpMbps < 0 || c.DownMbps < 0 || c.UpMbps > 100000 || c.DownMbps > 100000 {
+		return nil, errors.New("неверный лимит скорости Hysteria")
+	}
+	if c.LockLocalProxy {
+		antigravityPort = 0
+	}
 	if probePort == 0 {
-		if c.HTTPPort < 1 || c.HTTPPort > 65535 || c.SOCKSPort < 1 || c.SOCKSPort > 65535 {
-			return nil, errors.New("укажите порты HTTP и SOCKS5 от 1 до 65535")
+		if c.HTTPPort < 1024 || c.HTTPPort > 65535 || c.SOCKSPort < 1024 || c.SOCKSPort > 65535 {
+			return nil, errors.New("укажите порты HTTP и SOCKS5 от 1024 до 65535")
 		}
 		if c.HTTPPort == c.SOCKSPort {
 			return nil, errors.New("HTTP и SOCKS5 используют один порт")
@@ -188,12 +220,12 @@ func (c config) tunnelConfigWithOptions(probePort int, ipv6 bool, antigravityPor
 	type fields = map[string]any
 	var udpOutbound, discordOutbound fields
 	if c.UDPEnabled {
-		udpOutbound, err = hysteriaOutbound(c.UDP, generalUDPTag)
+		udpOutbound, err = c.relayOutbound(c.UDP, generalUDPTag)
 		if err != nil {
 			return nil, err
 		}
 		if c.DiscordUDP != nil {
-			discordOutbound, err = hysteriaOutbound(c.DiscordUDP, discordUDPTag)
+			discordOutbound, err = c.relayOutbound(c.DiscordUDP, discordUDPTag)
 			if err != nil {
 				return nil, fmt.Errorf("профиль UDP Discord: %w", err)
 			}
@@ -273,22 +305,32 @@ func (c config) tunnelConfigWithOptions(probePort int, ipv6 bool, antigravityPor
 		})
 	}
 	if hasProxy {
-		routeRules = append(routeRules, fields{
+		proxyTCP := fields{
 			"rule_set": []string{ruleSetProxy}, "network": "tcp", "action": "route", "outbound": "vps-proxy",
-		})
+		}
+		if len(c.AllowedTCPPorts) > 0 {
+			proxyTCP["port"] = c.AllowedTCPPorts
+		}
+		routeRules = append(routeRules, proxyTCP)
 	}
 	if hasDNS {
 		routeRules = append(routeRules, fields{
-			"rule_set": []string{ruleSetDNS}, "network": "tcp", "port": 443, "action": "route", "outbound": "smart-tcp",
+			"rule_set": []string{ruleSetDNS}, "network": "tcp", "port": 443, "action": "route", "outbound": "smart-tcp", "override_address": ip.String(),
 		})
 	}
-	routeRules = append(routeRules, fields{
-		"port": []int{80, 443, 8080, 8443}, "action": "sniff", "sniffer": []string{"tls", "http", "quic"}, "timeout": "50ms",
-	})
 	if udpOutbound != nil && !c.HTTP3Enabled && hasFake {
-		// Let web clients fall back promptly while keeping other UDP protocols on Hysteria.
+		// Fast-path FakeIP UDP/443 reject before sniff so Chrome/Edge PQ QUIC
+		// falls back immediately to TCP/443 without fragmented-packet sniff stalls.
 		routeRules = append(routeRules, fields{"rule_set": []string{ruleSetFake}, "network": "udp", "port": 443,
-			"protocol": "quic", "action": "reject", "no_drop": true})
+			"action": "reject", "no_drop": true})
+	}
+	routeRules = append(routeRules, fields{"ip_cidr": fakeIPRejectCIDRs, "action": "reject", "no_drop": true}, c.sniffRule())
+	if udpOutbound != nil && !c.HTTP3Enabled && hasFake {
+		// Reject UDP/443 for selected domains regardless of QUIC sniffing outcome
+		// (including ECH/unrecognized QUIC) so browsers fall back to TCP/443 promptly
+		// while keeping other UDP protocols (Discord voice, STUN, games) on Hysteria.
+		routeRules = append(routeRules, fields{"rule_set": []string{ruleSetFake}, "network": "udp", "port": 443,
+			"action": "reject", "no_drop": true})
 	}
 	allSuffix := append(slices.Clone(proxyDomains), dnsSuffix...)
 	if udpOutbound != nil && hasDiscordDomainExactSuffix(dnsExact, allSuffix) {
@@ -296,10 +338,15 @@ func (c config) tunnelConfigWithOptions(probePort int, ipv6 bool, antigravityPor
 		if discordOutbound != nil {
 			discordRoute = discordUDPTag
 		}
-		routeRules = append(routeRules, fields{
-			"process_name": discordProcesses,
-			"network":      "udp", "action": "route", "outbound": discordRoute,
-		})
+		discord := fields{"process_name": discordProcesses, "network": "udp", "action": "route", "outbound": discordRoute}
+		if discordOutbound != nil {
+			discord["port"] = []int{443, 3478}
+			discord["port_range"] = []string{"50000:65535"}
+		}
+		routeRules = append(routeRules, discord)
+		if discordOutbound != nil {
+			routeRules = append(routeRules, udpRule(fields{"process_name": discordProcesses}))
+		}
 	}
 	if len(antigravityHosts) != 0 {
 		routeRules = append(routeRules, fields{
@@ -307,16 +354,43 @@ func (c config) tunnelConfigWithOptions(probePort int, ipv6 bool, antigravityPor
 		})
 	}
 	if hasProxy {
+		proxyTCP := fields{"rule_set": []string{ruleSetProxy}, "network": "tcp", "action": "route", "outbound": "vps-proxy"}
+		if len(c.AllowedTCPPorts) > 0 {
+			proxyTCP["port"] = c.AllowedTCPPorts
+		}
 		routeRules = append(routeRules,
 			udpRule(fields{"rule_set": []string{ruleSetProxy}}),
-			fields{"rule_set": []string{ruleSetProxy}, "action": "route", "outbound": "vps-proxy"})
+			proxyTCP)
+		if len(c.AllowedTCPPorts) > 0 && c.StrictSelected {
+			routeRules = append(routeRules, fields{"rule_set": []string{ruleSetProxy}, "network": "tcp", "action": "reject", "no_drop": true})
+		}
+	}
+	if len(customProcesses) > 0 {
+		routeRules = append(routeRules,
+			udpRule(fields{"process_name": customProcesses}),
+			fields{"process_name": customProcesses, "network": "tcp", "action": "route", "outbound": "vps-proxy"})
+	}
+	if len(customCIDRs) > 0 {
+		routeRules = append(routeRules,
+			udpRule(fields{"ip_cidr": customCIDRs}),
+			fields{"ip_cidr": customCIDRs, "network": "tcp", "action": "route", "outbound": "vps-proxy"})
 	}
 	if hasDNS {
-		// SmartDNS SNI relay only serves TLS on TCP/443; non-443 TCP (e.g. git SSH:22,
-		// Supercell:9339, Spotify:4070) falls through to direct instead of failing on VPS.
+		otherTCP := fields{"rule_set": []string{ruleSetDNS}, "network": "tcp", "action": "route", "outbound": "direct-private-dns"}
+		if c.StrictSelected {
+			otherTCP = fields{"rule_set": []string{ruleSetDNS}, "network": "tcp", "action": "reject", "no_drop": true}
+		}
+		// Pin both FakeIP and sniffed 443 flows to the TLS ingress. A domain
+		// resolver alone cannot redirect numeric destinations. Other TCP
+		// ports use direct egress with the VPS's non-rewriting DoH endpoint.
 		routeRules = append(routeRules,
 			udpRule(fields{"rule_set": []string{ruleSetDNS}}),
-			fields{"rule_set": []string{ruleSetDNS}, "network": "tcp", "port": 443, "action": "route", "outbound": "smart-tcp"})
+			fields{"rule_set": []string{ruleSetDNS}, "network": "tcp", "port": 443, "action": "route", "outbound": "smart-tcp", "override_address": ip.String()},
+			otherTCP)
+	}
+	if c.StrictSelected && hasFake {
+		// Fail-closed catch-all for any remaining protocol on selected domains.
+		routeRules = append(routeRules, fields{"rule_set": []string{ruleSetFake}, "action": "reject", "no_drop": true})
 	}
 	if hasTelegramDomainExactSuffix(dnsExact, allSuffix) {
 		v4Networks, v6Networks := telegramSplitCIDRs()
@@ -333,7 +407,6 @@ func (c config) tunnelConfigWithOptions(probePort int, ipv6 bool, antigravityPor
 				fields{"ip_cidr": v6Networks, "action": "route", "outbound": "vps-proxy"})
 		}
 	}
-	routeRules = append(routeRules, fields{"ip_cidr": fakeIPRejectCIDRs, "action": "reject", "no_drop": true})
 
 	inbounds := c.tunnelInbounds()
 	inbounds, routeRules = antigravityProxyRules(inbounds, routeRules, antigravityPort, antigravityHosts, "vps-proxy")
@@ -366,6 +439,7 @@ func (c config) tunnelConfigWithOptions(probePort int, ipv6 bool, antigravityPor
 		{"type": "direct", "tag": "direct"},
 		proxyOutbound,
 		{"type": "direct", "tag": "smart-tcp", "domain_resolver": "smart"},
+		{"type": "direct", "tag": "direct-private-dns", "domain_resolver": "private-dns"},
 	}
 	if udpOutbound != nil {
 		outbounds = append(outbounds, udpOutbound)
@@ -379,7 +453,9 @@ func (c config) tunnelConfigWithOptions(probePort int, ipv6 bool, antigravityPor
 		"dns": tunnelDNS([]fields{
 			{"type": "https", "tag": "smart", "server": ip.String(), "server_port": dohPort,
 				"path": dohPath, "tls": fields{"enabled": true, "server_name": doh.Hostname()}},
-			{"type": "fakeip", "tag": "selected", "inet4_range": fakeIPv4, "inet6_range": fakeIPv6},
+			{"type": "https", "tag": "private-dns", "server": ip.String(), "server_port": dohPort,
+				"path": strings.TrimSuffix(dohPath, "/") + "/plain", "tls": fields{"enabled": true, "server_name": doh.Hostname()}},
+			{"type": "fakeip", "tag": "selected", "inet4_range": c.pool4(), "inet6_range": c.pool6()},
 		}, dnsRules, ipv6, networkDNSTag),
 		"outbounds": outbounds,
 		"route":     route,
@@ -416,16 +492,32 @@ func (c config) tunnelInbounds() []map[string]any {
 	// auto_route + strict_route + dns_mode:hijack consistently capture IPv6
 	// router DNS (fe80::/fc00::) and survive Wi-Fi/tether switches without leaks.
 	addresses := []string{tunnelAddress + "/30", tunnelAddressIPv6 + "/126"}
-	return []map[string]any{
+	mtu := c.MTU
+	if mtu == 0 {
+		mtu = tunnelMTU
+	}
+	inbounds := []map[string]any{
 		{"type": "http", "tag": "local-http", "listen": "127.0.0.1", "listen_port": c.HTTPPort},
 		{"type": "socks", "tag": "local-socks", "listen": "127.0.0.1", "listen_port": c.SOCKSPort},
 		{
 			"type": "tun", "tag": "global", "interface_name": tunnelName,
-			"address": addresses, "mtu": tunnelMTU, "stack": "mixed",
+			"address": addresses, "mtu": mtu, "stack": "mixed",
 			"auto_route": true, "strict_route": true, "dns_mode": "hijack",
 		},
 	}
+	if c.LockLocalProxy {
+		secret := c.localSecret
+		if secret == "" {
+			secret = newAccessID()
+		}
+		for _, inbound := range inbounds[:2] {
+			inbound["users"] = []map[string]string{{"username": "netbridge", "password": secret}}
+		}
+	}
+	return inbounds
 }
+
+var errCertificateExpired = errors.New("срок действия сертификата Hysteria 2 истёк")
 
 func parseHysteriaCertificate(pemText, serverName string) (*x509.Certificate, string, error) {
 	block, rest := pem.Decode([]byte(pemText))
@@ -440,8 +532,11 @@ func parseHysteriaCertificate(pemText, serverName string) (*x509.Certificate, st
 		return nil, "", errors.New("сертификат Hysteria 2 не соответствует имени сервера")
 	}
 	now := time.Now()
-	if now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
-		return nil, "", errors.New("срок действия сертификата Hysteria 2 истёк")
+	if now.Before(cert.NotBefore) {
+		return nil, "", errors.New("сертификат Hysteria 2 ещё не действует")
+	}
+	if now.After(cert.NotAfter) {
+		return cert, "", errCertificateExpired
 	}
 	cleanPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}))
 	return cert, cleanPEM, nil
@@ -477,4 +572,89 @@ func httpsPort(u *url.URL) (int, error) {
 		return 0, errors.New("недопустимый порт HTTPS")
 	}
 	return port, nil
+}
+
+func (c config) pool4() string {
+	if c.fakePool4 != "" {
+		return c.fakePool4
+	}
+	return fakeIPv4
+}
+func (c config) pool6() string {
+	if c.fakePool6 != "" {
+		return c.fakePool6
+	}
+	return fakeIPv6
+}
+func (c config) sniffRule() map[string]any {
+	ms := c.SniffTimeoutMS
+	if ms == 0 {
+		ms = 100
+	}
+	return map[string]any{"port": append([]int{80, 443, 8080, 8443}, c.ExtraSniffPorts...), "action": "sniff", "sniffer": []string{"tls", "http", "quic"}, "timeout": strconv.Itoa(ms) + "ms"}
+}
+func (c config) validatedCustomRoutes() (processes, cidrs []string, err error) {
+	if len(c.RouteProcesses) > 32 {
+		return nil, nil, errors.New("слишком много правил процессов")
+	}
+	if len(c.RouteCIDRs) > 64 {
+		return nil, nil, errors.New("слишком много правил подсетей CIDR")
+	}
+	seenProc := make(map[string]struct{}, len(c.RouteProcesses))
+	for _, raw := range c.RouteProcesses {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		if !routeProcessPattern.MatchString(p) {
+			return nil, nil, errors.New("некорректное имя процесса в правилах маршрутизации")
+		}
+		low := strings.ToLower(p)
+		if _, dup := seenProc[low]; dup {
+			continue
+		}
+		seenProc[low] = struct{}{}
+		processes = append(processes, p)
+	}
+	seenCIDR := make(map[string]struct{}, len(c.RouteCIDRs))
+	for _, raw := range c.RouteCIDRs {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		pfx, parseErr := netip.ParsePrefix(s)
+		if parseErr != nil {
+			addr, addrErr := netip.ParseAddr(s)
+			if addrErr != nil || !isPublicUnicastIP(addr) {
+				return nil, nil, errors.New("некорректный публичный IP/CIDR в правилах маршрутизации")
+			}
+			pfx = netip.PrefixFrom(addr, addr.BitLen())
+		} else {
+			pfx = pfx.Masked()
+			if !isPublicUnicastIP(pfx.Addr()) || pfx.Bits() < 8 {
+				return nil, nil, errors.New("подсеть в правилах маршрутизации должна быть публичной (/8 и уже)")
+			}
+		}
+		canon := pfx.String()
+		if _, dup := seenCIDR[canon]; dup {
+			continue
+		}
+		seenCIDR[canon] = struct{}{}
+		cidrs = append(cidrs, canon)
+	}
+	return processes, cidrs, nil
+}
+
+func (c config) relayOutbound(profile *hysteriaProfile, tag string) (map[string]any, error) {
+	out, err := hysteriaOutbound(profile, tag)
+	if err != nil {
+		return nil, err
+	}
+	if c.UpMbps > 0 {
+		out["up_mbps"] = c.UpMbps
+	}
+	if c.DownMbps > 0 {
+		out["down_mbps"] = c.DownMbps
+	}
+	return out, nil
 }

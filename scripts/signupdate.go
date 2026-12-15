@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"flag"
@@ -19,7 +20,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 	"unsafe"
 
@@ -169,7 +169,19 @@ func sign() error {
 	defer clear(seed)
 	key := ed25519.NewKeyFromSeed(seed)
 	defer clear(key)
-	if strings.TrimSpace(string(pub)) != base64.StdEncoding.EncodeToString(key.Public().(ed25519.PublicKey)) {
+	keys, err := update.ParsePublicKeys(string(pub))
+	if err != nil {
+		return errors.New("cannot parse pinned public keys")
+	}
+	signerPub := key.Public().(ed25519.PublicKey)
+	matched := false
+	for _, k := range keys {
+		if bytes.Equal(k, signerPub) {
+			matched = true
+			break
+		}
+	}
+	if !matched {
 		return errors.New("signing identity differs from pinned public key")
 	}
 	rawData, err := os.ReadFile(*src)
@@ -188,6 +200,10 @@ func sign() error {
 		return err
 	}
 	if err = writeNew(filepath.Join(*dir, update.ArchiveName), data); err != nil {
+		return err
+	}
+	digest := sha256.Sum256(data)
+	if err = writeNew(filepath.Join(*dir, update.DigestName), digest[:]); err != nil {
 		return err
 	}
 	if err = writeNew(filepath.Join(*dir, update.SignatureName), sig); err != nil {

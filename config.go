@@ -21,32 +21,50 @@ import (
 var exampleConfig []byte
 
 const (
-	maxProfileBytes = 4 << 20
-	maxDomainBytes  = 32768
+	currentConfigSchema = 1
+	maxProfileBytes     = 4 << 20
+	maxDomainBytes      = 32768
 )
 
 type config struct {
-	Transport     string           `json:"transport"`
-	HTTPSProxy    string           `json:"httpsProxy"`
-	HTTPPort      int              `json:"httpPort"`
-	SOCKSPort     int              `json:"socksPort"`
-	DNSEnabled    bool             `json:"dnsEnabled"`
-	DNSPort       int              `json:"dnsPort,omitempty"`
-	DoH           string           `json:"doh"`
-	PlainDoH      string           `json:"plainDoH,omitempty"`
-	DoHIP         string           `json:"dohIP"`
-	PACPort       int              `json:"pacPort,omitempty"`
-	Route         string           `json:"route,omitempty"`
-	DNSDomains    string           `json:"dnsDomains"`
-	ProxyDomains  string           `json:"proxyDomains"`
-	UDPEnabled    bool             `json:"udpEnabled"`
-	HTTP3Enabled  bool             `json:"http3Enabled"`
-	UDP           *hysteriaProfile `json:"-"`
-	DiscordUDP    *hysteriaProfile `json:"-"`
-	AccessID      string           `json:"accessId,omitempty"`
-	Access        *managedAccess   `json:"-"`
-	Profiles      []keyProfileMeta `json:"profiles,omitempty"`
-	SetupRequired bool             `json:"setupRequired,omitempty"`
+	Version              int            `json:"schemaVersion,omitempty"`
+	KeepSystemProxy      bool           `json:"keepSystemProxy,omitempty"`
+	LockLocalProxy       bool           `json:"lockLocalProxy,omitempty"`
+	StrictSelected       bool           `json:"strictSelected,omitempty"`
+	MTU                  int            `json:"mtu,omitempty"`
+	SniffTimeoutMS       int            `json:"sniffTimeoutMs,omitempty"`
+	ExtraSniffPorts      []int          `json:"extraSniffPorts,omitempty"`
+	AllowedTCPPorts      []int          `json:"allowedTcpPorts,omitempty"`
+	RouteProcesses       []string       `json:"routeProcesses,omitempty"`
+	RouteCIDRs           []string       `json:"routeCidrs,omitempty"`
+	UpMbps               int            `json:"upMbps,omitempty"`
+	DownMbps             int            `json:"downMbps,omitempty"`
+	BackupAccessID       string         `json:"backupAccessId,omitempty"`
+	BackupAccess         *managedAccess `json:"-"`
+	localSecret          string
+	fakePool4, fakePool6 string
+	Transport            string `json:"transport"`
+	HTTPSProxy           string `json:"httpsProxy"`
+	HTTPPort             int    `json:"httpPort"`
+	SOCKSPort            int    `json:"socksPort"`
+	DNSEnabled           bool   `json:"dnsEnabled"`
+
+	DoH string `json:"doh"`
+
+	DoHIP string `json:"dohIP"`
+
+	DNSDomains             string           `json:"dnsDomains"`
+	ProxyDomains           string           `json:"proxyDomains"`
+	UDPEnabled             bool             `json:"udpEnabled"`
+	HTTP3Enabled           bool             `json:"http3Enabled"`
+	UDP                    *hysteriaProfile `json:"-"`
+	DiscordUDP             *hysteriaProfile `json:"-"`
+	AccessID               string           `json:"accessId,omitempty"`
+	Access                 *managedAccess   `json:"-"`
+	Profiles               []keyProfileMeta `json:"profiles,omitempty"`
+	SetupRequired          bool             `json:"setupRequired,omitempty"`
+	PublishedPolicyHash    string           `json:"publishedPolicyHash,omitempty"`
+	PublishedPolicyVersion uint64           `json:"publishedPolicyVersion,omitempty"`
 }
 
 type keyProfileMeta struct {
@@ -163,20 +181,29 @@ func decodeProfile(data []byte, c config) (config, error) {
 	if err := json.Unmarshal(data, &profile); err != nil {
 		return config{}, fmt.Errorf("ошибка чтения профиля: %w", err)
 	}
+	if c.Version > currentConfigSchema || c.Version < 0 {
+		return config{}, errors.New("неподдерживаемая версия профиля NetBridge")
+	}
 	if len(c.DNSDomains) > maxDomainBytes || len(c.ProxyDomains) > maxDomainBytes {
 		return config{}, errors.New("список доменов слишком длинный")
 	}
+	return migrateLegacyProfile(c, profile.Domains)
+}
+
+// migrateLegacyProfile upgrades schemaVersion 0 profiles to currentConfigSchema
+// while preserving exact vs suffix DNS rules and ignoring obsolete v0 fields.
+func migrateLegacyProfile(c config, legacyDomains *string) (config, error) {
 	c.Transport = "global"
 	c.DNSEnabled = true
 	if c.DoH == "https://1.1.1.1/dns-query" {
 		c.DoH = ""
 	}
-	if profile.Domains != nil && c.ProxyDomains == strings.TrimSpace(proxyPreset) {
+	if legacyDomains != nil && c.ProxyDomains == strings.TrimSpace(proxyPreset) {
 		const oldDefault = "chatgpt.com\nopenai.com\nclaude.ai\nanthropic.com\ngemini.google.com\nantigravity.google\nyoutube.com\nyoutu.be\ngooglevideo.com\nytimg.com\ndiscord.com\ndiscord.gg\ndiscordapp.com\ntelegram.org\nt.me"
-		if strings.TrimSpace(*profile.Domains) != oldDefault {
-			dnsRules, _ := domainRules(c.DNSDomains)
+		if strings.TrimSpace(*legacyDomains) != oldDefault {
+			_, dnsRules, _ := parseDomainRules(c.DNSDomains)
 			proxyRules, _ := domainRules(c.ProxyDomains)
-			legacy, err := domainRules(*profile.Domains)
+			legacy, err := domainRules(*legacyDomains)
 			if err != nil {
 				return c, fmt.Errorf("прежний список доменов: %w", err)
 			}
@@ -203,6 +230,7 @@ func decodeProfile(data []byte, c config) (config, error) {
 }
 
 func saveConfig(path string, c config) error {
+	c.Version = currentConfigSchema
 	c.Transport = "global"
 	c.DNSEnabled = true
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {

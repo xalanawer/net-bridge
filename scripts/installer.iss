@@ -3,10 +3,10 @@
 ; LICENSE-wintun.txt staged at build time (sing-box is downloaded on demand).
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.2.0"
 #endif
 #ifndef AppFileVersion
-  #define AppFileVersion "0.1.0.0"
+  #define AppFileVersion "0.2.0.0"
 #endif
 #ifndef DistDir
   #define DistDir "..\dist"
@@ -62,6 +62,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 
 [CustomMessages]
+english.CloseFailed=NetBridge could not finish shutdown or restore network settings. Your files have been kept. Close NetBridge and retry with permission to clean up the adapter.
+russian.CloseFailed=Не удалось завершить NetBridge или восстановить сеть. Файлы сохранены. Закройте приложение и повторите операцию с разрешением на очистку адаптера.
 english.RemoveUserDataPrompt=Do you also want to delete saved NetBridge profiles, access keys, and downloaded components in %LOCALAPPDATA%\NetBridge?
 russian.RemoveUserDataPrompt=Удалить также сохранённые профили NetBridge, ключи доступа и загруженные компоненты из %LOCALAPPDATA%\NetBridge?
 
@@ -84,13 +86,10 @@ Name: "{autoprograms}\NetBridge"; Filename: "{app}\NetBridge.exe"
 Name: "{autodesktop}\NetBridge"; Filename: "{app}\NetBridge.exe"; Tasks: desktopicon
 
 [Registry]
-; Clean up per-user Windows startup entry and preferences on uninstall without creating keys during install.
+; Clean up per-user Windows startup entry, recovery RunOnce, and preferences on uninstall without creating keys during install.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "NetBridge"; Flags: uninsdeletevalue dontcreatekey
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\RunOnce"; ValueType: none; ValueName: "NetBridgeProxyRecover"; Flags: uninsdeletevalue dontcreatekey
 Root: HKCU; Subkey: "Software\NetBridge"; Flags: uninsdeletekey dontcreatekey
-
-[UninstallRun]
-; Restore WinINet proxy, NRPT legacy DNS rules (if any), and clean ProgramData runtime state before files are removed.
-Filename: "{app}\NetBridge.exe"; Parameters: "--uninstall-cleanup --quiet"; Flags: runhidden waituntilterminated; RunOnceId: "NetBridgeUninstallCleanup"
 
 [Run]
 Filename: "{app}\NetBridge.exe"; Description: "{cm:LaunchProgram,NetBridge}"; Flags: nowait postinstall skipifsilent runasoriginaluser
@@ -122,7 +121,23 @@ begin
     Result := False;
 end;
 
-procedure SignalRunningNetBridgeToQuit;
+function IsTunWorkerMutexAlive: Boolean;
+var
+  H: THandle;
+begin
+  { An elevated Global\NetBridge.TunWorker mutex returns ERROR_ACCESS_DENIED (5)
+    when opened from an unelevated installer, which still proves it is active. }
+  H := OpenMutexW($00100000, False, 'Global\NetBridge.TunWorker');
+  if H <> 0 then
+  begin
+    CloseHandle(H);
+    Result := True;
+  end
+  else
+    Result := DLLGetLastError = 5;
+end;
+
+function SignalRunningNetBridgeToQuit: Boolean;
 var
   MsgID: UINT;
   Wnd: HWND;
@@ -133,37 +148,50 @@ begin
   begin
     Wnd := FindWindowW('AnyUIMainWindowClass', 'NetBridge');
     if Wnd <> 0 then
-      PostMessageW(Wnd, MsgID, 0, 0);
+      { wParam = 1 requests clean automated shutdown without interactive confirmation modal. }
+      PostMessageW(Wnd, MsgID, 1, 0);
   end;
-  { Wait for the process to release its single-instance mutex after controller.close() completes. }
-  for Retries := 0 to 100 do
+  { Wait up to 65s for desktop and elevated TUN worker to finish Wintun/NRPT/WinINet teardown. }
+  for Retries := 0 to 325 do
   begin
-    if (FindWindowW('AnyUIMainWindowClass', 'NetBridge') = 0) and (not IsDesktopMutexAlive) then
+    if (FindWindowW('AnyUIMainWindowClass', 'NetBridge') = 0) and (not IsDesktopMutexAlive) and (not IsTunWorkerMutexAlive) then
       Break;
     Sleep(200);
   end;
+  Result := (not IsDesktopMutexAlive) and (not IsTunWorkerMutexAlive);
 end;
 
 function InitializeSetup: Boolean;
 begin
-  SignalRunningNetBridgeToQuit;
-  Result := True;
+  Result := SignalRunningNetBridgeToQuit;
+  if not Result then MsgBox(CustomMessage('CloseFailed'), mbError, MB_OK);
 end;
 
 function InitializeUninstall: Boolean;
+var
+  Code: Integer;
 begin
-  SignalRunningNetBridgeToQuit;
-  Result := True;
+  Result := SignalRunningNetBridgeToQuit;
+  if Result then
+  begin
+    Result := Exec(ExpandConstant('{app}\\NetBridge.exe'), '--uninstall-cleanup --quiet',
+                   '', SW_HIDE, ewWaitUntilTerminated, Code);
+    if Result then Result := Code = 0;
+  end;
+  if not Result then MsgBox(CustomMessage('CloseFailed'), mbError, MB_OK);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   DataDir: string;
+  ProxySnap: string;
 begin
   if CurUninstallStep = usPostUninstall then
   begin
     DataDir := ExpandConstant('{localappdata}\NetBridge');
-    if DirExists(DataDir) and not UninstallSilent then
+    ProxySnap := DataDir + '\proxy-flags.before';
+    { Preserve user data directory whenever a WinINet recovery snapshot is still present. }
+    if DirExists(DataDir) and (not FileExists(ProxySnap)) and (not UninstallSilent) then
     begin
       if MsgBox(CustomMessage('RemoveUserDataPrompt'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
         DelTree(DataDir, True, True, True);

@@ -157,23 +157,26 @@ func TestSelfHostPerformanceTuningDefaults(t *testing.T) {
 	if !sawTTL60 {
 		t.Fatal("expected rewrite_ttl=60 on FakeIP A rule")
 	}
-	// Verify FakeIP TCP fast-path appears before sniff (timeout 50ms)
+	// Verify FakeIP TCP and UDP/443 reject fast-paths appear before sniff (timeout 100ms)
 	route := doc["route"].(map[string]any)
-	fastIdx, sniffIdx := -1, -1
+	fastIdx, fastUDPIdx, sniffIdx := -1, -1, -1
 	for i, item := range route["rules"].([]any) {
 		r := item.(map[string]any)
 		if r["action"] == "route" && r["outbound"] == selfHostOutboundTag && r["network"] == "tcp" && r["rule_set"] != nil && fastIdx == -1 {
 			fastIdx = i
 		}
+		if r["action"] == "reject" && r["network"] == "udp" && r["port"] == float64(443) && r["rule_set"] != nil && fastUDPIdx == -1 {
+			fastUDPIdx = i
+		}
 		if r["action"] == "sniff" {
 			sniffIdx = i
-			if r["timeout"] != "50ms" {
-				t.Fatalf("expected sniff timeout 50ms, got %v", r["timeout"])
+			if r["timeout"] != "100ms" {
+				t.Fatalf("expected sniff timeout 100ms, got %v", r["timeout"])
 			}
 		}
 	}
-	if fastIdx == -1 || sniffIdx == -1 || fastIdx >= sniffIdx {
-		t.Fatalf("expected FakeIP TCP fast-path before sniff, got fastIdx=%d sniffIdx=%d", fastIdx, sniffIdx)
+	if fastIdx == -1 || fastUDPIdx == -1 || sniffIdx == -1 || fastIdx >= sniffIdx || fastUDPIdx >= sniffIdx {
+		t.Fatalf("expected FakeIP TCP and UDP/443 fast-paths before sniff, got fastIdx=%d fastUDPIdx=%d sniffIdx=%d", fastIdx, fastUDPIdx, sniffIdx)
 	}
 	// Verify urltest tolerance == 15
 	outbounds := doc["outbounds"].([]any)

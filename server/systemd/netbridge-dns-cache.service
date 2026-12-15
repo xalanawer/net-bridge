@@ -4,7 +4,7 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-ExecStart=/opt/netbridge-smartdns/dnsproxy --listen=127.0.0.1 --port=18054 --cache --cache-size=4194304 --cache-min-ttl=60 --cache-optimistic --http3 --timeout=4s --upstream-mode=parallel --bootstrap=https://1.1.1.1/dns-query --bootstrap=https://9.9.9.10/dns-query --upstream=https://1.1.1.1/dns-query --upstream=https://9.9.9.10/dns-query --fallback=https://dns10.quad9.net/dns-query
+ExecStart=/opt/netbridge-smartdns/dnsproxy --listen=127.0.0.1 --port=18054 --cache --cache-size=4194304 --cache-optimistic --http3 --timeout=4s --bootstrap=https://1.1.1.1/dns-query --bootstrap=https://9.9.9.10/dns-query --upstream=https://1.1.1.1/dns-query --fallback=https://9.9.9.10/dns-query --fallback=https://dns10.quad9.net/dns-query
 StandardOutput=null
 StandardError=null
 Restart=on-failure

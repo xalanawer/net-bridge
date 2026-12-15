@@ -228,6 +228,11 @@ func runDesktop(a *controller, profileOverride string, launchAtLogin bool) error
 					d.signalVisibilityWake()
 				}
 				d.tray.onCloseRequest = func() bool {
+					if d.hasUnsavedConfig() {
+						d.tray.show()
+						d.app.Dispatch(func() { d.protectDraft() })
+						return true
+					}
 					if d.controller.status().CanStop {
 						d.tray.show()
 						d.app.Dispatch(func() {
@@ -246,6 +251,7 @@ func runDesktop(a *controller, profileOverride string, launchAtLogin bool) error
 						d.tray.show()
 					}
 				}
+				confirmRunningUpdate()
 				go d.watchStatus(done, d.state)
 			})
 		}
@@ -466,7 +472,17 @@ func (d *desktop) loadProfile() error {
 
 func (d *desktop) refreshStatus() {
 	prevPhase := d.state.Phase
+	prevPublished := d.state.PublishedSeq
 	d.state = d.controller.status()
+	if prevPhase != d.state.Phase {
+		d.tests.stop()
+	}
+	if d.state.PublishedSeq > prevPublished {
+		if err := d.loadProfile(); err != nil {
+			d.message = err.Error()
+			d.messageIsErr = true
+		}
+	}
 	if d.state.Phase == "ready" && prevPhase != "ready" {
 		if d.state.ConnectedAt != "" {
 			if parsed, err := time.Parse(time.RFC3339, d.state.ConnectedAt); err == nil {
@@ -576,6 +592,9 @@ func (d *desktop) openDeleteKeyConfirm(id, name string, active bool) {
 }
 
 func (d *desktop) requestQuit() {
+	if d.protectDraft() {
+		return
+	}
 	if d.state.CanStop {
 		d.openQuitConfirm()
 		return

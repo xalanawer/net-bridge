@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 import base64
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import io
 import ipaddress
@@ -13,6 +13,7 @@ import re
 import secrets
 import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -84,7 +85,7 @@ RESERVED_V6 = (
 )
 RESERVED = (*RESERVED_V4, *RESERVED_V6)
 RESERVED_V4_NETWORKS = tuple(ipaddress.IPv4Network(cidr) for cidr in RESERVED_V4)
-MANAGED_ROOT_FILES = ("config.json", "server.crt", "server.key", "public-ip", "firewalld-port", "ufw-rule")
+MANAGED_ROOT_FILES = ("config.json", "server.crt", "server.key", "public-ip", "firewalld-port", "ufw-rule", "guests.json")
 MANAGED_BIN_FILES = ("hysteria", "dnsproxy")
 
 
@@ -197,26 +198,11 @@ def apply_selinux_context(paths):
         return
     if command("selinuxenabled", check=False).returncode != 0:
         return
-    if find_tool("semanage") and find_tool("restorecon"):
-        pattern = f"{BIN}(/.*)?"
-        res = command("semanage", "fcontext", "-a", "-t", "bin_t", pattern, check=False)
-        if res.returncode != 0:
-            command("semanage", "fcontext", "-m", "-t", "bin_t", pattern, check=False)
-        res = command("restorecon", "-RF", str(BIN), check=False)
-        if res.returncode == 0:
-            return
+    # Do not replace persistent operator SELinux policy. Apply only to
+    # our executable files, including on reinstall.
     if find_tool("chcon"):
         for path in paths:
             command("chcon", "-t", "bin_t", str(path), check=False)
-
-
-def remove_selinux_context():
-    if not find_tool("selinuxenabled"):
-        return
-    if command("selinuxenabled", check=False).returncode != 0:
-        return
-    if find_tool("semanage"):
-        command("semanage", "fcontext", "-d", f"{BIN}(/.*)?", check=False)
 
 
 def prepare_unit(name, content, port):
@@ -305,7 +291,7 @@ def make_config(ip, port, local_ips, accounts):
             "maxIncomingStreams": 1024,
             "disablePathMTUDiscovery": False,
         },
-        "outbounds": [{"name": "public-v4", "type": "direct", "direct": {"mode": "4", "fastOpen": True}}],
+        "outbounds": [{"name": "public-v4", "type": "direct", "direct": {"mode": "4"}}],
         "acl": {"rules": [
             {"outbound": "public-v4", "match": f'proto == "tcp" && dst.host == "127.0.0.1" && dst.port == {DNS_PORT}'},
             {"outbound": "reject", "match": "dst.port == 53"},
@@ -413,6 +399,11 @@ def any_managed_artifact():
 def discover(request):
     ip = parse_public_ipv4(request["ip"])
     check_managed_paths()
+    state = pending_change()
+    if state:
+        if state["endpoint"]["ip"] != ip:
+            raise RuntimeError("Pending operation belongs to a different VPS.")
+        return {"kind": "pending", **state["endpoint"]}
     if any_managed_artifact():
         required = managed_files()
         if (ROOT / "removal.json").exists() or not all(p.is_file() and not p.is_symlink() for p in required):
@@ -504,6 +495,166 @@ def replace_file_from_path(dst, src, mode):
         candidate.unlink(missing_ok=True)
 
 
+def recovery_dir():
+    return ROOT.parent / ("." + ROOT.name + ".pending")
+
+
+def sync_directory(path):
+    if os.name == "posix":
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def change_files(kind):
+    if kind == "rotate-cert":
+        return [ROOT / "server.crt", ROOT / "server.key"]
+    if kind == "accounts":
+        files = [ROOT / "config.json"]
+        if (ROOT / "guests.json").exists():
+            files.append(ROOT / "guests.json")
+        return files
+    if kind == "reinstall":
+        return [BIN / "hysteria", BIN / "dnsproxy", ROOT / "config.json",
+                SYSTEMD / SERVICE, SYSTEMD / DNS_SERVICE]
+    if kind == "install":
+        return []
+    raise RuntimeError("Unknown recovery transaction.")
+
+
+def save_change(state):
+    replace_private_json(recovery_dir() / "transaction.json", state)
+    sync_directory(recovery_dir())
+
+
+def begin_change(endpoint, kind, active):
+    folder = recovery_dir()
+    if folder.exists() or folder.is_symlink():
+        raise RuntimeError("Recover the pending NetBridge operation first.")
+    state = {
+        "operationId": secrets.token_hex(8),
+        "phase": "backed_up",
+        "startedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "endpoint": endpoint,
+        "kind": kind,
+        "active": active,
+        "created": {},
+        "scopes": [],
+        "started": False,
+        "backups": [],
+    }
+    tmp = Path(tempfile.mkdtemp(prefix=".nb-prepare-", dir=folder.parent))
+    try:
+        for i, path in enumerate(change_files(kind)):
+            data = path.read_bytes()
+            replace_file(tmp / str(i), data, 0o600)
+            state["backups"].append([path.stat().st_mode & 0o777, hashlib.sha256(data).hexdigest()])
+        replace_private_json(tmp / "transaction.json", state)
+        sync_directory(tmp)
+        os.rename(tmp, folder)
+        sync_directory(folder.parent)
+    finally:
+        if tmp.exists():
+            shutil.rmtree(tmp)
+    return state
+
+
+def pending_change():
+    folder = recovery_dir()
+    if not folder.exists() and not folder.is_symlink():
+        return None
+    if folder.is_symlink() or not folder.is_dir():
+        raise RuntimeError("Invalid recovery directory.")
+    marker = folder / "transaction.json"
+    for path in (folder, marker):
+        if path.is_symlink() or (os.name == "posix" and
+                (path.stat().st_uid != os.geteuid() or path.stat().st_mode & 0o077)):
+            raise RuntimeError("Unsafe recovery files.")
+    return json.loads(marker.read_text())
+
+
+def complete_change():
+    folder = recovery_dir()
+    for parent in (ROOT, BIN, SYSTEMD):
+        if parent.is_dir():
+            sync_directory(parent)
+    retired = folder.with_name(".nb-complete-" + secrets.token_hex(16))
+    os.rename(folder, retired)
+    sync_directory(folder.parent)
+    shutil.rmtree(retired)
+
+
+def rollback_change():
+    state = pending_change()
+    kind = state["kind"]
+    check_managed_paths()
+    files = change_files(kind)
+    if kind == "install":
+        port = state["endpoint"]["port"]
+        owned = []
+        for path in artifact_paths():
+            entry = state["created"].get(str(path))
+            if not entry or not path.exists():
+                continue
+            if path.stat().st_ino != entry[0] or hashlib.sha256(path.read_bytes()).hexdigest() != entry[1]:
+                raise RuntimeError("Installed file changed. Recovery data retained for review.")
+            owned.append(path)
+        if state["started"]:
+            for name in (SERVICE, DNS_SERVICE):
+                if SYSTEMD / name in owned:
+                    command("systemctl", "disable", "--now", name)
+        if state.get("ufw"):
+            if not find_tool("ufw"):
+                raise RuntimeError("UFW unavailable. Recovery data retained.")
+            if owns_firewall_rule(port):
+                delete_owned_ufw_rule(port, ufw_port_spec(port))
+        if state["scopes"]:
+            remove_firewalld_port(port, state["scopes"], zone=state["zone"])
+        for path in owned:
+            path.unlink(missing_ok=True)
+        if state["started"]:
+            command("systemctl", "daemon-reload")
+    else:
+        saved = []
+        backup_count = len(state.get("backups") or ())
+        for i, path in enumerate(files[:backup_count]):
+            src = recovery_dir() / str(i)
+            mode, digest = state["backups"][i]
+            if src.is_symlink() or hashlib.sha256(src.read_bytes()).hexdigest() != digest:
+                raise RuntimeError("Invalid rollback backup.")
+            saved.append((path, src, mode))
+        if kind == "accounts":
+            for path, src, mode in saved:
+                replace_file_from_path(path, src, mode)
+            if backup_count < len(files):
+                for extra in files[backup_count:]:
+                    extra.unlink(missing_ok=True)
+            if state["active"]:
+                command("systemctl", "restart", *state["active"])
+        else:
+            services = (SERVICE, DNS_SERVICE) if kind == "reinstall" else (SERVICE,)
+            command("systemctl", "stop", *services)
+            for path, src, mode in saved:
+                replace_file_from_path(path, src, mode)
+            if kind == "reinstall":
+                apply_selinux_context((BIN / "hysteria", BIN / "dnsproxy"))
+                command("systemctl", "daemon-reload")
+            active = [unit for unit in (DNS_SERVICE, SERVICE) if unit in state["active"]]
+            if active:
+                command("systemctl", "start", *active)
+    complete_change()
+
+
+def recover(request):
+    state = pending_change()
+    if not state or state["endpoint"] != managed_endpoint(request):
+        raise RuntimeError("Recovery endpoint changed. Check the VPS again.")
+    rollback_change()
+    return discover(request)
+
+
 def reinstall(request):
     if request.get("confirm") not in REINSTALL_CONFIRMATIONS:
         raise RuntimeError("Explicit confirmation is required to reinstall NetBridge.")
@@ -522,9 +673,7 @@ def reinstall(request):
     with tempfile.TemporaryDirectory(prefix="netbridge-reinstall-", dir=staging_root()) as directory:
         temp = Path(directory)
         proposed_dir = temp / "proposed"
-        backup_dir = temp / "backup"
         proposed_dir.mkdir(mode=0o700)
-        backup_dir.mkdir(mode=0o700)
 
         executable = proposed_dir / "hysteria"
         executable.write_bytes(downloaded(HYSTERIA, "Hysteria 2"))
@@ -550,45 +699,91 @@ def reinstall(request):
             unit_staged.write_bytes(prepare_unit(name, request["units"][name], port).encode())
             proposed[SYSTEMD / name] = (unit_staged, 0o644)
 
-        backup = {}
-        for idx, path in enumerate(proposed):
-            bpath = backup_dir / f"{idx}-{path.name}"
-            shutil.copyfile(path, bpath)
-            backup[path] = (bpath, path.stat().st_mode & 0o777)
-
         active = [name for name in (DNS_SERVICE, SERVICE)
                   if command("systemctl", "is-active", "--quiet", name, check=False).returncode == 0]
-        changed = []
-        added_sysctl = {}
-        added_journald = False
+        begin_change(endpoint, "reinstall", active)
         try:
             command("systemctl", "stop", SERVICE, DNS_SERVICE)
             for path, (src, mode) in proposed.items():
                 replace_file_from_path(path, src, mode)
-                changed.append(path)
             apply_selinux_context((BIN / "hysteria", BIN / "dnsproxy"))
-            added_sysctl = configure_udp_buffers()
-            added_journald = configure_journald_limits()
             command("systemctl", "daemon-reload")
             command("systemctl", "start", SERVICE)
-            return installed_profile(ip, port)
-        except Exception as error:
-            try:
-                if added_sysctl:
-                    rollback_udp_buffers(added_sysctl)
-                if added_journald:
-                    remove_managed_journald()
-                command("systemctl", "stop", SERVICE, DNS_SERVICE)
-                for path in reversed(changed):
-                    src, mode = backup[path]
-                    replace_file_from_path(path, src, mode)
-                apply_selinux_context((BIN / "hysteria", BIN / "dnsproxy"))
-                command("systemctl", "daemon-reload")
-                if active:
-                    command("systemctl", "start", *active)
-            except Exception as rollback:
-                raise RuntimeError(f"Reinstall failed ({error}). Restoring the previous installation failed: {rollback}") from error
+            result = installed_profile(ip, port)
+        except Exception:
+            rollback_change()
             raise
+        complete_change()
+        return result
+
+
+def load_guests_meta():
+    path = ROOT / "guests.json"
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def parse_iso_utc(raw):
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        text = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+        dt = datetime.fromisoformat(text)
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def prune_expired_guests(accounts, guests_meta, now=None):
+    now = now or datetime.now(timezone.utc)
+    removed = []
+    for name in list(guests_meta.keys()):
+        if not name.startswith("guest-"):
+            continue
+        meta = guests_meta.get(name)
+        if not isinstance(meta, dict):
+            continue
+        exp = parse_iso_utc(meta.get("expiresAt", ""))
+        if exp is not None and now >= exp:
+            guests_meta.pop(name, None)
+            if name in accounts:
+                del accounts[name]
+            removed.append(name)
+    for name in list(guests_meta.keys()):
+        if name not in accounts:
+            guests_meta.pop(name, None)
+    return removed
+
+
+def list_guests(request):
+    endpoint = managed_endpoint(request)
+    if (ROOT / "removal.json").exists():
+        raise RuntimeError("Finish removing the current NetBridge installation first.")
+    previous = verify_installed(endpoint)
+    accounts = previous.get("auth", {}).get("userpass") or {}
+    meta = load_guests_meta()
+    now = datetime.now(timezone.utc)
+    entries = []
+    for name in sorted(accounts.keys()):
+        if not name.startswith("guest-"):
+            continue
+        info = meta.get(name) if isinstance(meta.get(name), dict) else {}
+        exp_str = info.get("expiresAt", "") if isinstance(info.get("expiresAt", ""), str) else ""
+        exp_dt = parse_iso_utc(exp_str)
+        entries.append({
+            "guest": name[len("guest-"):],
+            "createdAt": info.get("createdAt", ""),
+            "expiresAt": exp_str,
+            "expired": bool(exp_dt is not None and now >= exp_dt),
+            "maxUpMbps": info.get("maxUpMbps", 0),
+            "maxDownMbps": info.get("maxDownMbps", 0),
+        })
+    return {"guests": entries}
 
 
 def revoke_friend(request):
@@ -600,18 +795,77 @@ def revoke_friend(request):
     if not isinstance(accounts, dict) or not isinstance(accounts.get("owner"), str) or not isinstance(accounts.get("friend"), str):
         raise RuntimeError("The existing NetBridge accounts are incomplete.")
     replacement = json.loads(json.dumps(previous))
-    replacement["auth"]["userpass"]["friend"] = secrets.token_urlsafe(27)
+    changes = replacement["auth"]["userpass"]
+    guests_meta = load_guests_meta()
+    now = datetime.now(timezone.utc)
+    pruned = prune_expired_guests(changes, guests_meta, now)
+    action = request.get("action", "revoke")
+    expires_at = ""
+    if action == "prune-expired":
+        if not pruned:
+            return {"pruned": []}
+    elif action in ("issue", "drop"):
+        identity = request.get("guest", "")
+        if not isinstance(identity, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,30}", identity):
+            raise RuntimeError("Invalid guest identifier.")
+        name = "guest-" + identity
+        if action == "issue":
+            if name in changes or len(changes) >= 66:
+                raise RuntimeError("Guest already exists or limit reached. Revoke the old credential first.")
+            raw_days = request.get("expiresDays", 30)
+            if type(raw_days) is not int or raw_days < 0 or raw_days > 365:
+                raise RuntimeError("Guest expiration must be between 0 and 365 days.")
+            max_up = request.get("maxUpMbps", 0)
+            max_down = request.get("maxDownMbps", 0)
+            if (type(max_up) is not int or max_up < 0 or max_up > 100000 or
+                    type(max_down) is not int or max_down < 0 or max_down > 100000):
+                raise RuntimeError("Invalid guest bandwidth limit.")
+            changes[name] = secrets.token_urlsafe(27)
+            if raw_days > 0:
+                expires_at = (now + timedelta(days=raw_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            guests_meta[name] = {
+                "createdAt": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "expiresAt": expires_at,
+                "maxUpMbps": max_up,
+                "maxDownMbps": max_down,
+            }
+        elif name in changes:
+            del changes[name]
+            guests_meta.pop(name, None)
+        else:
+            raise RuntimeError("Guest not found.")
+    else:
+        changes["friend"] = secrets.token_urlsafe(27)
     config_path = ROOT / "config.json"
-    replace_private_json(config_path, replacement)
+    guests_path = ROOT / "guests.json"
+    state = begin_change(endpoint, "accounts", [SERVICE])
     try:
+        state["phase"] = "applying"
+        save_change(state)
+        replace_private_json(config_path, replacement)
+        if guests_meta or guests_path.exists():
+            replace_private_json(guests_path, guests_meta)
+        sync_directory(ROOT)
+        state["phase"] = "activating"
+        save_change(state)
         command("systemctl", "restart", SERVICE)
     except Exception:
-        replace_private_json(config_path, previous)
-        command("systemctl", "restart", SERVICE, check=False)
+        rollback_change()
         raise
     # Once Hysteria has restarted with the revoked guest password, never roll back
     # to the revoked credential if readiness probing is slow.
-    return installed_profile(endpoint["ip"], endpoint["port"])
+    complete_change()
+    if action == "prune-expired":
+        wait_ready(endpoint["port"])
+        return {"pruned": pruned}
+    result = installed_profile(endpoint["ip"], endpoint["port"])
+    if action == "issue":
+        result["friend"]["password"] = name + ":" + changes[name]
+        if expires_at:
+            result["expiresAt"] = expires_at
+    if pruned:
+        result["prunedGuests"] = pruned
+    return result
 
 
 def rotate_cert(request):
@@ -621,7 +875,6 @@ def rotate_cert(request):
     previous_cfg = verify_installed(endpoint)
     ip, port = endpoint["ip"], endpoint["port"]
     cert_path, key_path = ROOT / "server.crt", ROOT / "server.key"
-    old_cert, old_key = cert_path.read_bytes(), key_path.read_bytes()
     with tempfile.TemporaryDirectory(prefix="netbridge-cert-", dir=staging_root()) as directory:
         temp = Path(directory)
         new_cert, new_key = temp / "server.crt", temp / "server.key"
@@ -630,19 +883,25 @@ def rotate_cert(request):
         candidate.write_text(json.dumps({**previous_cfg, "tls": {"cert": str(new_cert), "key": str(new_key)}}))
         check_policy(BIN / "hysteria", candidate)
         new_cert_bytes, new_key_bytes = new_cert.read_bytes(), new_key.read_bytes()
+    state = begin_change(endpoint, "rotate-cert", [SERVICE])
     try:
+        state["phase"] = "applying"
+        save_change(state)
+        # Stop relay before swapping the cert/key pair so systemd Restart=on-failure
+        # can never observe a mismatched intermediate certificate and private key.
+        command("systemctl", "stop", SERVICE)
         replace_file(cert_path, new_cert_bytes, 0o600)
         replace_file(key_path, new_key_bytes, 0o600)
-        command("systemctl", "restart", SERVICE)
-        return installed_profile(ip, port)
-    except Exception as error:
-        try:
-            replace_file(cert_path, old_cert, 0o600)
-            replace_file(key_path, old_key, 0o600)
-            command("systemctl", "restart", SERVICE, check=False)
-        except Exception as rollback:
-            raise RuntimeError(f"Certificate rotation failed ({error}); rollback failed: {rollback}") from error
+        sync_directory(ROOT)
+        state["phase"] = "activating"
+        save_change(state)
+        command("systemctl", "start", SERVICE)
+        result = installed_profile(ip, port)
+    except Exception:
+        rollback_change()
         raise
+    complete_change()
+    return result
 
 
 def ufw_added_lines():
@@ -748,7 +1007,7 @@ def firewalld_interface_zone():
     return ""
 
 
-def open_firewalld_port(port, added_scopes, zone=""):
+def open_firewalld_port(port, added_scopes, zone="", before_add=None):
     zone_opts = (f"--zone={zone}",) if zone else ()
     for scope in ("permanent", "runtime"):
         options = (*zone_opts, "--permanent") if scope == "permanent" else zone_opts
@@ -757,6 +1016,8 @@ def open_firewalld_port(port, added_scopes, zone=""):
             continue
         if current.returncode != 1:
             raise RuntimeError(f"Could not check the {scope} firewalld rule for UDP/{port}.")
+        if before_add:
+            before_add(scope)
         command("firewall-cmd", *options, f"--add-port={port}/udp")
         added_scopes.append(scope)
 
@@ -777,119 +1038,8 @@ def remove_firewalld_port(port, scopes, *, zone="", check=True, offline=False):
             command("firewall-cmd", *options, f"--remove-port={port}/udp", check=check)
 
 
-def _proc_sysctl_path(key):
-    return Path("/proc/sys") / Path(*key.split("."))
-
-
-def _read_proc_sysctl(key):
-    try:
-        return " ".join(_proc_sysctl_path(key).read_text().strip().split())
-    except OSError:
-        return None
-
-
-def _default_route_interface():
-    try:
-        res = command("ip", "route", "get", "1.1.1.1", check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-    if res.returncode != 0:
-        return ""
-    tokens = res.stdout.split()
-    for i, token in enumerate(tokens):
-        if token == "dev" and i + 1 < len(tokens):
-            return tokens[i + 1]
-    return ""
-
-
-def configure_udp_buffers():
-    if not SYSCTL_CONF.parent.is_dir() or SYSCTL_CONF.exists() or SYSCTL_CONF.is_symlink():
-        return {}
-    previous = {}
-    desired = {}
-    for key, target in SYSCTL_MIN_INT_TARGETS:
-        raw = _read_proc_sysctl(key)
-        if raw is None:
-            continue
-        try:
-            size = int(raw)
-        except ValueError:
-            continue
-        if size < target:
-            previous[key] = str(size)
-            desired[key] = str(target)
-
-    # Enable BBR + fq pacing when supported by the kernel.
-    if find_tool("modprobe"):
-        for mod in ("tcp_bbr", "sch_fq"):
-            try:
-                command("modprobe", mod, check=False)
-            except (OSError, subprocess.TimeoutExpired):
-                pass
-    avail_cc = _read_proc_sysctl("net.ipv4.tcp_available_congestion_control") or ""
-    if "bbr" in avail_cc.split():
-        for key, target in (("net.core.default_qdisc", "fq"), ("net.ipv4.tcp_congestion_control", "bbr")):
-            cur = _read_proc_sysctl(key)
-            if cur is not None and cur != target:
-                previous[key] = cur
-                desired[key] = target
-
-    for key, target in (
-        ("net.ipv4.tcp_mtu_probing", "1"),
-        ("net.ipv4.tcp_slow_start_after_idle", "0"),
-        ("net.ipv4.tcp_fastopen", "3"),
-    ):
-        cur = _read_proc_sysctl(key)
-        if cur is not None and cur != target:
-            previous[key] = cur
-            desired[key] = target
-
-    for key, target in (
-        ("net.ipv4.tcp_rmem", "4096 131072 16777216"),
-        ("net.ipv4.tcp_wmem", "4096 65536 16777216"),
-    ):
-        cur = _read_proc_sysctl(key)
-        if cur is not None:
-            parts = cur.split()
-            try:
-                if len(parts) == 3 and int(parts[2]) < UDP_BUFFER_BYTES:
-                    previous[key] = cur
-                    desired[key] = target
-            except ValueError:
-                pass
-
-    if not desired:
-        return {}
-    content = f"{SYSCTL_MARKER}\n" + "".join(f"{key} = {value}\n" for key, value in desired.items())
-    try:
-        replace_file(SYSCTL_CONF, content.encode(), 0o644)
-    except OSError:
-        return {}
-    try:
-        command("sysctl", "-p", str(SYSCTL_CONF))
-    except (OSError, RuntimeError, subprocess.TimeoutExpired):
-        rollback_udp_buffers(previous)
-        return {}
-    if desired.get("net.core.default_qdisc") == "fq" and find_tool("tc"):
-        iface = _default_route_interface()
-        if iface:
-            try:
-                command("tc", "qdisc", "replace", "dev", iface, "root", "fq", check=False)
-            except (OSError, subprocess.TimeoutExpired):
-                pass
-    return previous
-
-
-def rollback_udp_buffers(previous):
-    remove_managed_sysctl()
-    for name, value in previous.items():
-        key = name if "." in name else f"net.core.{name}"
-        try:
-            command("sysctl", "-w", f"{key}={value}", check=False)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-
-
+# Recognize drop-ins from older releases only. New deployments leave host
+# TCP defaults, queue disciplines and log retention under operator control.
 def _owned_sysctl_lines():
     owned = {f"{key} = {target}" for key, target in SYSCTL_MIN_INT_TARGETS}
     owned.update(f"{key} = {target}" for key, target in SYSCTL_FIXED_TARGETS)
@@ -909,34 +1059,12 @@ def remove_managed_sysctl():
         pass
 
 
-def configure_journald_limits():
-    if JOURNALD_CONF.exists() or JOURNALD_CONF.is_symlink():
-        return False
-    parent = JOURNALD_CONF.parent
-    if not parent.parent.is_dir():
-        return False
-    try:
-        parent.mkdir(mode=0o755, exist_ok=True)
-        replace_file(JOURNALD_CONF, JOURNALD_CONTENT.encode("utf-8"), 0o644)
-    except OSError:
-        return False
-    try:
-        command("systemctl", "restart", "systemd-journald", check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        pass
-    return True
-
-
 def remove_managed_journald():
     if not JOURNALD_CONF.is_file() or JOURNALD_CONF.is_symlink():
         return
     try:
         if JOURNALD_CONF.read_text(encoding="utf-8") == JOURNALD_CONTENT:
             JOURNALD_CONF.unlink(missing_ok=True)
-            try:
-                command("systemctl", "restart", "systemd-journald", check=False)
-            except (OSError, subprocess.TimeoutExpired):
-                pass
     except (OSError, UnicodeError):
         pass
 
@@ -1010,7 +1138,6 @@ def remove_selfhost(request):
             raise RuntimeError(f"Start firewalld to remove the NetBridge rule for UDP/{port}, then retry removal.")
     for path in (*settings, *executables, *units):
         path.unlink(missing_ok=True)
-    remove_selinux_context()
     remove_managed_sysctl()
     remove_managed_journald()
     command("systemctl", "daemon-reload")
@@ -1061,9 +1188,10 @@ def install(request):
     local_ips = local_ipv4_addresses()
     accounts = {name: secrets.token_urlsafe(27) for name in ("owner", "friend")}
     config = make_config(ip, port, local_ips, accounts)
-    ufw_status = command("ufw", "status", check=False) if find_tool("ufw") else None
+    manage_firewall = request.get("openFirewall") is True
+    ufw_status = command("ufw", "status", check=False) if manage_firewall and find_tool("ufw") else None
     ufw = bool(ufw_status and ufw_status.returncode == 0 and "Status: active" in ufw_status.stdout)
-    use_firewalld = (not ufw) and firewalld_running()
+    use_firewalld = manage_firewall and (not ufw) and firewalld_running()
     firewalld_zone = firewalld_interface_zone() if use_firewalld else ""
     with tempfile.TemporaryDirectory(prefix="netbridge-selfhost-", dir=staging_root()) as directory:
         temp = Path(directory)
@@ -1079,24 +1207,32 @@ def install(request):
         candidate.write_text(json.dumps({**config, "tls": {"cert": str(cert), "key": str(key)}}))
         check_policy(executable, candidate)
 
-        created = []
-        added_ufw_spec = None
         added_firewalld = []
-        added_sysctl = {}
-        added_journald = False
-        touched_systemd = False
+        endpoint = {"ip": ip, "port": port, "certificateSha256": hashlib.sha256(cert.read_bytes()).hexdigest()}
+        state = begin_change(endpoint, "install", [])
 
         def place(path, data, mode):
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, mode)
-            created.append(path)
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(data)
+            # Record ownership before publishing a fully written file, without
+            # ever overwriting an existing file in a fresh installation.
+            with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+                candidate = Path(stream.name)
+                try:
+                    os.chmod(candidate, mode)
+                    stream.write(data)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                    state["created"][str(path)] = [candidate.stat().st_ino, hashlib.sha256(data).hexdigest()]
+                    save_change(state)
+                    os.link(candidate, path)
+                    sync_directory(path.parent)
+                finally:
+                    stream.close()
+                    candidate.unlink(missing_ok=True)
 
         try:
             for path, mode in ((ROOT, 0o700), (BIN, 0o755)):
                 if not path.exists():
                     path.mkdir(mode=mode)
-                    created.append(path)
             for name in ("hysteria", "dnsproxy"):
                 place(BIN / name, (temp / name).read_bytes(), 0o755)
             apply_selinux_context((BIN / "hysteria", BIN / "dnsproxy"))
@@ -1110,75 +1246,58 @@ def install(request):
             if ufw and not ufw_has_port_rule(port):
                 comment = f"NetBridge Self-Hosted {port}"
                 spec = ufw_port_spec(port)
+                state["ufw"] = True
+                save_change(state)
                 result = command("ufw", *spec, "comment", comment)
                 if "Skipping adding existing rule" not in result.stdout:
-                    added_ufw_spec = spec
                     place(ROOT / "ufw-rule", json.dumps(spec).encode(), 0o600)
             elif use_firewalld:
-                open_firewalld_port(port, added_firewalld, zone=firewalld_zone)
+                def remember_scope(scope):
+                    state["zone"] = firewalld_zone
+                    state["scopes"].append(scope)
+                    save_change(state)
+                open_firewalld_port(port, added_firewalld, zone=firewalld_zone, before_add=remember_scope)
                 if added_firewalld:
                     marker_data = {"port": port, "scopes": added_firewalld}
                     if firewalld_zone:
                         marker_data["zone"] = firewalld_zone
                     place(ROOT / "firewalld-port", json.dumps(marker_data).encode(), 0o600)
-            added_sysctl = configure_udp_buffers()
-            added_journald = configure_journald_limits()
-            touched_systemd = True
+            state["started"] = True
+            save_change(state)
             command("systemctl", "daemon-reload")
             command("systemctl", "enable", "--now", SERVICE)
-            return {**installed_profile(ip, port), "manualFirewall": not (ufw or use_firewalld)}
+            result = {**installed_profile(ip, port), "manualFirewall": not (ufw or use_firewalld)}
         except Exception:
-            if touched_systemd:
-                command("systemctl", "disable", "--now", SERVICE, check=False)
-                command("systemctl", "disable", "--now", DNS_SERVICE, check=False)
-            if added_ufw_spec:
-                try:
-                    delete_owned_ufw_rule(port, added_ufw_spec, check=False)
-                except Exception:
-                    pass
-            if added_firewalld:
-                try:
-                    remove_firewalld_port(port, added_firewalld, zone=firewalld_zone, check=False)
-                except Exception:
-                    pass
-            if added_sysctl:
-                try:
-                    rollback_udp_buffers(added_sysctl)
-                except Exception:
-                    pass
-            if added_journald:
-                try:
-                    remove_managed_journald()
-                except Exception:
-                    pass
-            for path in reversed(created):
-                try:
-                    if path.is_dir():
-                        if not any(path.iterdir()):
-                            path.rmdir()
-                    else:
-                        path.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            if touched_systemd:
-                command("systemctl", "daemon-reload", check=False)
+            rollback_change()
             raise
+        complete_change()
+        return result
 
 
 def main():
     import fcntl
 
+    if hasattr(signal, "SIGHUP"):
+        # Survive an SSH disconnect while committing or rolling back a server transaction.
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
     require_root()
     request = json.loads(base64.b64decode("__NETBRIDGE_REQUEST__"))
     os.umask(0o022)
     with open(LOCK_PATH, "a", encoding="ascii") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if pending_change() and request.get("action") not in ("discover", "recover"):
+            raise RuntimeError("Recover the pending NetBridge operation first.")
         operation = {
+            "recover": recover,
             "discover": discover,
             "attach": attach,
             "install": install,
             "reinstall": reinstall,
             "revoke": revoke_friend,
+            "issue": revoke_friend,
+            "drop": revoke_friend,
+            "list-guests": list_guests,
+            "prune-expired": revoke_friend,
             "rotate-cert": rotate_cert,
             "remove": remove_selfhost,
         }.get(request.get("action", "install"))

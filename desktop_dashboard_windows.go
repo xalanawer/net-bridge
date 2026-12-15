@@ -411,6 +411,9 @@ func (d *desktop) drawConnectionStage(u *anyui.UI, compact bool) {
 		if !d.connectedAt.IsZero() {
 			parts = append(parts, formatDuration(d.now().Sub(d.connectedAt)))
 		}
+		if hs := formatHealthSummary(state.Health); hs != "" {
+			parts = append(parts, hs)
+		}
 		meta = strings.Join(parts, "  ·  ")
 	case state.Phase == "starting" || state.Phase == "stopping" || state.Task != "":
 		if state.Message != "" {
@@ -454,7 +457,7 @@ func (d *desktop) drawConnectionStage(u *anyui.UI, compact bool) {
 		glowCol := lerpColor(uiPalette.Accent.WithAlpha(20), uiPalette.StatusSuccess.WithAlpha(44), readyAnim)
 		if state.Phase == "error" {
 			glowCol = uiPalette.StatusDanger.WithAlpha(36)
-		} else if busy {
+		} else if busy || (state.Phase == "ready" && (state.HealthWarning != "" || state.Health.degraded())) {
 			glowCol = uiPalette.StatusWarning.WithAlpha(34)
 		}
 		distTop := orbCY - area.Y
@@ -528,7 +531,7 @@ func (d *desktop) drawConnectionStage(u *anyui.UI, compact bool) {
 			orbBg = lerpColor(uiPalette.StatusDangerBg, uiPalette.StatusDangerHover, hoverAnim)
 			orbBorder = uiPalette.StatusDanger
 			iconCol = uiPalette.StatusDangerText
-		} else if busy {
+		} else if busy || (state.Phase == "ready" && (state.HealthWarning != "" || state.Health.degraded())) {
 			orbBg = uiPalette.StatusWarningBg
 			orbBorder = uiPalette.StatusWarning
 			iconCol = uiPalette.StatusWarningText
@@ -909,7 +912,7 @@ func (d *desktop) drawSettings(u *anyui.UI, compact bool) {
 				}
 				if d.view.CanShare || d.view.CanPrepareShare {
 					uiInsetDivider(u)
-					if uiGroupedActionRow(u, "share", tr.ShareConnection, tr.ShareConnectionDesc,
+					if !d.view.ExpiredOwner && uiGroupedActionRow(u, "share", tr.ShareConnection, tr.ShareConnectionDesc,
 						tr.ShareConnectionBtn, "", btnSecondary, false) {
 						d.shareReturn = pageSettings
 						d.openSetup(pageShare)
@@ -1201,18 +1204,85 @@ func (d *desktop) drawServer(u *anyui.UI, compact bool) {
 					})
 				})
 
+				capability := d.updateCopy("Self-Hosted · Один VPS, три сессии. Для выбранных доменов доступен IPv4.", "Self-Hosted · One VPS, three sessions. Selected domains use IPv4.")
+				if d.draft.AccessID != "" && d.draft.BackupAccessID != "" && d.draft.BackupAccessID != d.draft.AccessID {
+					capability = d.updateCopy("Self-Hosted · Основной + независимый резервный VPS (автопереключение). Для выбранных доменов доступен IPv4.", "Self-Hosted · Primary + independent backup VPS (auto-failover). Selected domains use IPv4.")
+				}
+				if d.draft.AccessID == "" {
+					capability = d.updateCopy("Full VPS · В примере Naïve разрешены TCP 80, 443, 2053, 2083, 2087, 2096, 8443. UDP через VPS рассчитан на IPv4.", "Full VPS · Sample Naïve ports are TCP 80, 443, 2053, 2083, 2087, 2096, 8443. VPS UDP targets IPv4.")
+					syncText := ""
+					switch d.state.PolicySync {
+					case "applied":
+						syncText = fmt.Sprintf(d.updateCopy("Синхронизация политики: сохранено · опубликовано на VPS (v%d) · применено в TUN.", "Policy sync: saved · published to VPS (v%d) · applied in TUN."), d.state.PolicyVersion)
+					case "published":
+						syncText = fmt.Sprintf(d.updateCopy("Синхронизация политики: сохранено · опубликовано на VPS (v%d) · применится при подключении.", "Policy sync: saved · published to VPS (v%d) · applies on connect."), d.state.PolicyVersion)
+					case "published_pending_apply":
+						syncText = fmt.Sprintf(d.updateCopy("Синхронизация политики: опубликовано на VPS (v%d), но требуется переподключение TUN.", "Policy sync: published to VPS (v%d), TUN reconnect required."), d.state.PolicyVersion)
+					case "saved_unpublished":
+						syncText = d.updateCopy("Синхронизация политики: сохранено локально · не подтверждено на VPS (нажмите «Сохранить» для публикации).", "Policy sync: saved locally · not confirmed on VPS (click Save to publish).")
+					}
+					if syncText != "" {
+						capability += "\n" + syncText
+					}
+				}
+				u.Label(capability, anyui.WordWrap(), anyui.FillWidth(), anyui.FontSize(fontCaption), anyui.TextColor(uiPalette.TextSecondary))
+				uiGroupSection(u, d.updateCopy("Защита сети", "Network safeguards"), func() {
+					for _, option := range []struct {
+						id, title, hint string
+						value           *bool
+					}{
+						{"keep-proxy", d.updateCopy("Сохранить системный прокси", "Keep system proxy"), d.updateCopy("Не отключать WinINet и PAC. Они могут менять маршрут.", "Keep WinINet and PAC active. They can affect routing."), &d.draft.KeepSystemProxy},
+						{"lock-proxy", d.updateCopy("Закрыть локальные прокси", "Restrict local proxies"), d.updateCopy("HTTP и SOCKS доступны только внутренним проверкам. Прокси Antigravity отключён.", "Limit HTTP and SOCKS to internal checks. Disable Antigravity proxy."), &d.draft.LockLocalProxy},
+						{"strict-selected", d.updateCopy("Строгий режим выбранных доменов", "Strict fail-closed for selected domains"), d.updateCopy("Блокировать прямой выход (включая нестандартные TCP-порты Full VPS) для выбранных доменов.", "Block direct fallback (including non-443 Full VPS TCP) for selected domains."), &d.draft.StrictSelected},
+					} {
+						if uiGroupedSettingRow(u, option.id, option.title, option.hint, option.value, locked, "") {
+							d.updateDraftDirty()
+						}
+					}
+					if d.draft.AccessID != "" && len(d.view.Profiles) >= 2 {
+						uiInsetDivider(u)
+						backupName := d.updateCopy("Не выбран", "None")
+						for _, p := range d.view.Profiles {
+							if p.ID == d.draft.BackupAccessID && p.ID != d.draft.AccessID {
+								backupName = p.Name
+								break
+							}
+						}
+						if uiGroupedActionRow(u, "cycle-backup-vps",
+							d.updateCopy("Резервный VPS (failover)", "Backup VPS (failover)"),
+							d.updateCopy("Независимый сервер для автопереключения при отказе основного: ", "Independent server for automatic failover: ")+backupName,
+							d.updateCopy("Сменить", "Cycle"), "", btnSecondary, locked) {
+							var candidates []string
+							candidates = append(candidates, "")
+							for _, p := range d.view.Profiles {
+								if p.ID != d.draft.AccessID && p.Server != d.view.PresetHost {
+									candidates = append(candidates, p.ID)
+								}
+							}
+							idx := 0
+							for i, cid := range candidates {
+								if cid == d.draft.BackupAccessID {
+									idx = (i + 1) % len(candidates)
+									break
+								}
+							}
+							d.draft.BackupAccessID = candidates[idx]
+							d.updateDraftDirty()
+						}
+					}
+				})
 				d.drawSave(u, compact)
 
 				// Management actions
-				if d.view.CanShare || d.view.CanPrepareShare {
+				if d.view.CanShare || d.view.CanPrepareShare || d.view.ExpiredOwner {
 					uiGroupSection(u, tr.SectionManagement, func() {
 						u.Column(0, func() {
-							if uiGroupedActionRow(u, "share", tr.ShareConnection, tr.ShareConnectionDesc,
+							if !d.view.ExpiredOwner && uiGroupedActionRow(u, "share", tr.ShareConnection, tr.ShareConnectionDesc,
 								tr.ShareConnectionBtn, "", btnSecondary, locked) {
 								d.shareReturn = pageServer
 								d.openSetup(pageShare)
 							}
-							if d.view.CanShare && d.draft.AccessID != "" {
+							if (d.view.CanShare || d.view.ExpiredOwner) && d.draft.AccessID != "" {
 								uiInsetDivider(u)
 								if uiGroupedActionRow(u, "rotate-cert", tr.RotateCertBtn, tr.HostRotateCertSubtitle,
 									tr.RotateShortBtn, "", btnSecondary, locked) {
@@ -1229,7 +1299,7 @@ func (d *desktop) drawServer(u *anyui.UI, compact bool) {
 						u.Label(tr.DangerZoneDesc, anyui.FontSize(fontMicro), anyui.TextColor(uiPalette.TextMuted), anyui.FillWidth(), anyui.WordWrap())
 					})
 					u.Spacer(10)
-					hasVPSRemove := d.view.CanShare && d.draft.AccessID != ""
+					hasVPSRemove := (d.view.CanShare || d.view.ExpiredOwner) && d.draft.AccessID != ""
 					if hasVPSRemove && !compact {
 						u.RowFlex(spaceSM, btnHeightMD,
 							anyui.FlexItem{Weight: 1, Fn: func() {
@@ -1643,12 +1713,41 @@ func (d *desktop) drawModals(u *anyui.UI) {
 	}, anyui.Width(modalW), anyui.AutoHeight())
 }
 
+func formatHealthSummary(h connectionHealth) string {
+	sym := func(s string) string {
+		switch s {
+		case healthOK:
+			return "✓"
+		case healthDegraded, healthError:
+			return "!"
+		default:
+			return ""
+		}
+	}
+	var parts []string
+	if s := sym(h.DNS); s != "" {
+		parts = append(parts, "DNS "+s)
+	}
+	if s := sym(h.TCP); s != "" {
+		parts = append(parts, "TCP "+s)
+	}
+	if h.UDP != healthDisabled {
+		if s := sym(h.UDP); s != "" {
+			parts = append(parts, "UDP "+s)
+		}
+	}
+	return strings.Join(parts, " · ")
+}
+
 func (d *desktop) phaseLabel() string {
 	tr := d.tr()
 	switch d.state.Phase {
 	case "starting":
 		return tr.PhaseStarting
 	case "ready":
+		if d.state.HealthWarning != "" || d.state.Health.degraded() {
+			return d.updateCopy("Ограничено", "Degraded")
+		}
 		return tr.PhaseReady
 	case "stopping":
 		return tr.PhaseStopping
@@ -1701,7 +1800,7 @@ func (d *desktop) updateDraftDirty() {
 	d.serverDirty = cur.DoH != strings.TrimSpace(saved.DoH) ||
 		cur.DoHIP != strings.TrimSpace(saved.DoHIP) ||
 		cur.UDPEnabled != saved.UDPEnabled ||
-		cur.HTTP3Enabled != saved.HTTP3Enabled
+		cur.HTTP3Enabled != saved.HTTP3Enabled || cur.KeepSystemProxy != saved.KeepSystemProxy || cur.LockLocalProxy != saved.LockLocalProxy || cur.StrictSelected != saved.StrictSelected || cur.BackupAccessID != saved.BackupAccessID
 	d.routingDirty = cur.DNSDomains != d.savedDNSList ||
 		cur.ProxyDomains != d.savedProxyList
 }
@@ -1721,6 +1820,7 @@ func (d *desktop) revertServerDraft() {
 	d.draft.DoHIP = saved.DoHIP
 	d.draft.UDPEnabled = saved.UDPEnabled
 	d.draft.HTTP3Enabled = saved.HTTP3Enabled
+	d.draft.KeepSystemProxy, d.draft.LockLocalProxy, d.draft.StrictSelected, d.draft.BackupAccessID = saved.KeepSystemProxy, saved.LockLocalProxy, saved.StrictSelected, saved.BackupAccessID
 	d.serverDirty = false
 }
 
@@ -1728,7 +1828,7 @@ func (d *desktop) saveFormConfig() {
 	d.perform(func() error {
 		cfg := d.configFromForm()
 		err := d.controller.save(cfg)
-		if err == nil {
+		if err == nil && cfg.AccessID != "" {
 			if view, vErr := d.controller.viewProfile(); vErr == nil {
 				d.view = view
 			}

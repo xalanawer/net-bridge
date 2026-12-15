@@ -8,7 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	_ "embed"
-	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -151,10 +152,14 @@ func downloadUpdateFile(ctx context.Context, client *http.Client, targetURL stri
 }
 
 // fetchUpdateHTTP checks the signed update branch directly over HTTPS without
-// requiring Git for Windows. Only NetBridge.sig (~95 bytes) is fetched when the
-// client is already up to date. Returns tryGit=true when the repository appears
+// requiring Git for Windows. Authenticate equal versions with a small digest
+// or the complete legacy archive. Returns tryGit=true when the repository appears
 // private (HTTP 401/403/404) or raw GitHub is unreachable.
 func fetchUpdateHTTP(ctx context.Context, client *http.Client, baseURL, current string, pubKey []byte) (*verifiedUpdate, bool, error) {
+	return fetchUpdateHTTPKeys(ctx, client, baseURL, current, []ed25519.PublicKey{ed25519.PublicKey(pubKey)})
+}
+
+func fetchUpdateHTTPKeys(ctx context.Context, client *http.Client, baseURL, current string, keys []ed25519.PublicKey) (*verifiedUpdate, bool, error) {
 	if _, err := update.Compare("0.0.0", current); err != nil {
 		return nil, false, err
 	}
@@ -183,7 +188,19 @@ func fetchUpdateHTTP(ctx context.Context, client *http.Client, baseURL, current 
 		return nil, false, errUpdateOlder
 	}
 	if cmp == 0 {
-		return nil, false, nil
+		digest, status, err := downloadUpdateFile(ctx, client, baseURL+update.DigestName, sha256.Size)
+		if err != nil {
+			return nil, false, err
+		}
+		if status == http.StatusOK {
+			if err := update.VerifyDigestAny(keys, sig, digest); err != nil {
+				return nil, false, err
+			}
+			return nil, false, nil
+		}
+		if status != http.StatusNotFound {
+			return nil, true, errUpdatePull
+		}
 	}
 	data, status, err := downloadUpdateFile(ctx, client, baseURL+update.ArchiveName, update.MaxArchive)
 	if err != nil {
@@ -198,20 +215,24 @@ func fetchUpdateHTTP(ctx context.Context, client *http.Client, baseURL, current 
 	if status != http.StatusOK {
 		return nil, true, errUpdatePull
 	}
-	verified, err := verifyUpdateWithKey(pubKey, sig, data, current)
+	verified, err := verifyUpdateWithKeys(keys, sig, data, current)
 	return verified, false, err
 }
 
 func verifyUpdate(sig, data []byte, current string) (*verifiedUpdate, error) {
-	pub, err := base64.StdEncoding.Strict().DecodeString(strings.TrimSpace(updatePublicKey))
+	keys, err := update.ParsePublicKeys(updatePublicKey)
 	if err != nil {
 		return nil, update.ErrPackage
 	}
-	return verifyUpdateWithKey(pub, sig, data, current)
+	return verifyUpdateWithKeys(keys, sig, data, current)
 }
 
 func verifyUpdateWithKey(pub, sig, data []byte, current string) (*verifiedUpdate, error) {
-	ver, err := update.Verify(ed25519.PublicKey(pub), sig, data)
+	return verifyUpdateWithKeys([]ed25519.PublicKey{ed25519.PublicKey(pub)}, sig, data, current)
+}
+
+func verifyUpdateWithKeys(keys []ed25519.PublicKey, sig, data []byte, current string) (*verifiedUpdate, error) {
+	ver, err := update.VerifyAny(keys, sig, data)
 	if err != nil {
 		return nil, err
 	}
@@ -258,13 +279,13 @@ func fetchUpdate(parent context.Context, current string) (*verifiedUpdate, error
 	if windows.GetCurrentProcessToken().IsElevated() {
 		return nil, errUpdateElevated
 	}
-	pub, err := base64.StdEncoding.Strict().DecodeString(strings.TrimSpace(updatePublicKey))
+	keys, err := update.ParsePublicKeys(updatePublicKey)
 	if err != nil {
 		return nil, update.ErrPackage
 	}
 	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
-	candidate, tryGit, httpErr := fetchUpdateHTTP(ctx, newUpdateHTTPClient(), updateRawBase, current, pub)
+	candidate, tryGit, httpErr := fetchUpdateHTTPKeys(ctx, newUpdateHTTPClient(), updateRawBase, current, keys)
 	if !tryGit {
 		return candidate, httpErr
 	}
@@ -420,6 +441,7 @@ func (s *updateStage) commit(start func(string) error) (err error) {
 		if err == nil {
 			return
 		}
+		_ = os.Remove(filepath.Join(s.root, pendingUpdateMarker))
 		var failures []error
 		for i := len(changed) - 1; i >= 0; i-- {
 			c := changed[i]
@@ -475,21 +497,170 @@ func (s *updateStage) commit(start func(string) error) (err error) {
 		}
 		changed[len(changed)-1].replaced = true
 	}
+	marker := pendingUpdateState{
+		BackupDir:   filepath.Base(backup),
+		FromVersion: appVersion,
+		ToVersion:   s.version,
+		Files:       s.files,
+	}
+	if rawMarker, mErr := json.Marshal(marker); mErr == nil {
+		_ = writeFileAtomicSafe(filepath.Join(s.root, pendingUpdateMarker), rawMarker, false)
+	}
 	return s.withVerifiedImage(s.exe, start)
 }
 
-func restartUpdatedClient(exe, profile string) error {
-	args := []string{fmt.Sprintf("--after-update=%d", os.Getpid())}
-	if profile != "" {
-		args = append(args, "--config", profile)
+const (
+	pendingUpdateMarker = ".netbridge-pending-update"
+	maxRetainedBackups  = 2
+)
+
+type pendingUpdateState struct {
+	BackupDir   string   `json:"backupDir"`
+	FromVersion string   `json:"fromVersion"`
+	ToVersion   string   `json:"toVersion"`
+	Files       []string `json:"files"`
+}
+
+// confirmRunningUpdate marks a newly updated client healthy after GUI/tray
+// initialization succeeds and prunes obsolete .netbridge-backup-* folders.
+func confirmRunningUpdate() {
+	exe, err := os.Executable()
+	if err != nil || exe == "" {
+		return
 	}
-	cmd := exec.Command(exe, args...)
-	cmd.Dir = filepath.Dir(exe)
-	if err := cmd.Start(); err != nil {
+	root := filepath.Dir(exe)
+	if validateLocalToolsDir(root) != nil {
+		return
+	}
+	_ = os.Remove(filepath.Join(root, pendingUpdateMarker))
+	pruneUpdateBackups(root, maxRetainedBackups)
+}
+
+// rollbackPendingUpdate restores backed-up files if a newly updated process
+// fails before completing GUI initialization.
+func rollbackPendingUpdate() error {
+	exe, err := os.Executable()
+	if err != nil || exe == "" {
 		return err
 	}
-	_ = cmd.Process.Release()
-	return nil
+	root := filepath.Dir(exe)
+	if err := validateLocalToolsDir(root); err != nil {
+		return err
+	}
+	markerPath := filepath.Join(root, pendingUpdateMarker)
+	raw, err := readRegularFileSafe(markerPath, 64<<10)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var state pendingUpdateState
+	if err := json.Unmarshal(raw, &state); err != nil || state.BackupDir == "" || !strings.HasPrefix(state.BackupDir, ".netbridge-backup-") || !filepath.IsLocal(state.BackupDir) {
+		return errUpdateRollback
+	}
+	backup := filepath.Join(root, state.BackupDir)
+	if reparse, err := isReparsePoint(backup); err != nil || reparse {
+		return errUpdateRollback
+	}
+	var failures []error
+	for _, name := range state.Files {
+		if !filepath.IsLocal(name) {
+			continue
+		}
+		oldFile := filepath.Join(backup, name)
+		target := filepath.Join(root, name)
+		if _, statErr := os.Lstat(oldFile); errors.Is(statErr, os.ErrNotExist) {
+			continue
+		}
+		if strings.EqualFold(name, "NetBridge.exe") {
+			// On Windows the running EXE cannot be deleted directly, but can be
+			// renamed out of the way so the previous version takes its place.
+			failedPath := filepath.Join(root, ".netbridge-failed-"+state.ToVersion+".exe")
+			_ = os.Remove(failedPath)
+			if err := os.Rename(target, failedPath); err != nil {
+				failures = append(failures, err)
+				continue
+			}
+		} else {
+			_ = os.Remove(target)
+		}
+		if err := os.Rename(oldFile, target); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	_ = os.Remove(markerPath)
+	return errors.Join(failures...)
+}
+
+func pruneUpdateBackups(root string, keep int) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	type item struct {
+		path string
+		mod  time.Time
+	}
+	var backups []item
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), ".netbridge-backup-") {
+			continue
+		}
+		p := filepath.Join(root, e.Name())
+		if reparse, err := isReparsePoint(p); err != nil || reparse {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		backups = append(backups, item{path: p, mod: info.ModTime()})
+	}
+	if len(backups) <= keep {
+		return
+	}
+	sort.Slice(backups, func(i, j int) bool { return backups[i].mod.After(backups[j].mod) })
+	for _, obsolete := range backups[keep:] {
+		_ = os.RemoveAll(obsolete.path)
+	}
+}
+
+const startupAck = "NB-CONFIG-OK\n"
+
+// Keep the previous process and rollback files alive until the new binary
+// can read the real profile. The desktop mutex still belongs to the parent.
+func restartUpdatedClient(exe, profile string) error {
+	cmd := exec.Command(exe, fmt.Sprintf("--after-update=%d", os.Getpid()), "--update-ack", "--quiet", "--config", profile)
+	cmd.Dir = filepath.Dir(exe)
+	r, w, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	cmd.Stdout = w
+	err = cmd.Start()
+	w.Close()
+	if err != nil {
+		return err
+	}
+	ready := make(chan bool, 1)
+	go func() {
+		b := make([]byte, len(startupAck))
+		_, err := io.ReadFull(r, b)
+		ready <- err == nil && string(b) == startupAck
+	}()
+	select {
+	case ok := <-ready:
+		if ok {
+			_ = cmd.Process.Release()
+			return nil
+		}
+	case <-time.After(8 * time.Second):
+	}
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	return errors.New("новая версия не подтвердила чтение профиля")
 }
 
 func waitForUpdateParent(pid uint32) error {

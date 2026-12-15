@@ -19,6 +19,11 @@ import (
 
 func sampleAccess(t *testing.T) managedAccess {
 	t.Helper()
+	return sampleAccessUntil(t, time.Now().Add(time.Hour))
+}
+
+func sampleAccessUntil(t *testing.T, until time.Time) managedAccess {
+	t.Helper()
 	const ip = "24.48.64.5"
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -26,7 +31,7 @@ func sampleAccess(t *testing.T) managedAccess {
 	}
 	template := &x509.Certificate{
 		SerialNumber: big.NewInt(1), IPAddresses: []net.IP{net.ParseIP(ip)},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: until,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	if err != nil {

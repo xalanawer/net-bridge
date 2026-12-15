@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"path/filepath"
 	"strings"
@@ -22,25 +23,34 @@ const (
 )
 
 type dashboard struct {
-	Phase         string      `json:"phase"`
-	Message       string      `json:"message"`
-	MessageKind   string      `json:"messageKind,omitempty"`
-	Task          string      `json:"task"`
-	Issue         bool        `json:"issue"`
-	TUN           bool        `json:"tun"`
-	CanStop       bool        `json:"canStop"`
-	HTTPProxy     string      `json:"httpProxy"`
-	SOCKSProxy    string      `json:"socksProxy"`
-	ConnectedAt   string      `json:"connectedAt,omitempty"`
-	SessionRx     uint64      `json:"sessionRx,omitempty"`
-	SessionTx     uint64      `json:"sessionTx,omitempty"`
-	RateRx        uint64      `json:"rateRx,omitempty"`
-	RateTx        uint64      `json:"rateTx,omitempty"`
-	TotalRx       uint64      `json:"totalRx,omitempty"`
-	TotalTx       uint64      `json:"totalTx,omitempty"`
-	Setup         setupStatus `json:"setup"`
-	DisconnectSeq uint64      `json:"-"`
-	NoticeSeq     uint64      `json:"-"`
+	NetworkWarning      string
+	ProxyRestoreWarning string
+	Phase               string           `json:"phase"`
+	Message             string           `json:"message"`
+	MessageKind         string           `json:"messageKind,omitempty"`
+	Task                string           `json:"task"`
+	Health              connectionHealth `json:"health,omitempty"`
+	PolicySync          string           `json:"policySync,omitempty"`
+	PolicyVersion       uint64           `json:"policyVersion,omitempty"`
+	HealthWarning       string
+	CheckWarning        string
+	StatsWarning        bool
+	Issue               bool        `json:"issue"`
+	TUN                 bool        `json:"tun"`
+	CanStop             bool        `json:"canStop"`
+	HTTPProxy           string      `json:"httpProxy"`
+	SOCKSProxy          string      `json:"socksProxy"`
+	ConnectedAt         string      `json:"connectedAt,omitempty"`
+	SessionRx           uint64      `json:"sessionRx,omitempty"`
+	SessionTx           uint64      `json:"sessionTx,omitempty"`
+	RateRx              uint64      `json:"rateRx,omitempty"`
+	RateTx              uint64      `json:"rateTx,omitempty"`
+	TotalRx             uint64      `json:"totalRx,omitempty"`
+	TotalTx             uint64      `json:"totalTx,omitempty"`
+	Setup               setupStatus `json:"setup"`
+	DisconnectSeq       uint64      `json:"-"`
+	PublishedSeq        uint64
+	NoticeSeq           uint64 `json:"-"`
 }
 
 type controller struct {
@@ -113,9 +123,50 @@ func (a *controller) status() dashboard {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	state := a.state
+	if state.HealthWarning == "" {
+		state.HealthWarning = state.CheckWarning
+	}
+	if state.HealthWarning == "" {
+		state.HealthWarning = state.NetworkWarning
+	}
+	if state.ProxyRestoreWarning != "" && state.Phase != "error" && state.Task == "" {
+		state.Issue = true
+		if state.Message == "" || state.MessageKind == msgKindInfo {
+			state.Message = state.ProxyRestoreWarning
+			state.MessageKind = msgKindWarning
+		}
+	}
+	if state.Phase == "ready" && (state.HealthWarning != "" || state.Health.degraded()) {
+		state.Issue = true
+		if state.MessageKind != msgKindError {
+			if state.HealthWarning != "" {
+				state.Message = state.HealthWarning
+			}
+			state.MessageKind = msgKindWarning
+		}
+	}
+	if state.StatsWarning && !state.Issue && state.Phase == "ready" && state.Task == "" {
+		state.Issue = true
+		state.Message = "Не удалось сохранить статистику. Повторим позже."
+		state.MessageKind = msgKindWarning
+	}
 	state.TUN = a.toolsTUN
 	state.CanStop = a.reconnect || (a.run != nil && a.run.Err() == nil)
-	if state.Phase == "ready" && a.run != nil {
+	if a.config.AccessID == "" && !a.config.SetupRequired {
+		curHash := a.config.fullVPSPolicyHash()
+		state.PolicyVersion = a.config.PublishedPolicyVersion
+		switch {
+		case curHash == "" || a.config.PublishedPolicyHash == "" || curHash != a.config.PublishedPolicyHash:
+			state.PolicySync = "saved_unpublished"
+		case a.run != nil && state.Phase == "ready" && a.run.config.fullVPSPolicyHash() != curHash:
+			state.PolicySync = "published_pending_apply"
+		case a.run != nil && state.Phase == "ready":
+			state.PolicySync = "applied"
+		default:
+			state.PolicySync = "published"
+		}
+	}
+	if state.Phase == "ready" && a.run != nil && !a.run.config.LockLocalProxy {
 		state.HTTPProxy = loopback(a.run.config.HTTPPort)
 		state.SOCKSProxy = loopback(a.run.config.SOCKSPort)
 	}
@@ -163,7 +214,9 @@ func (a *controller) applyTrafficSampleLocked(now time.Time, cur trafficSample, 
 	}
 	dRx, dTx, sRx, sTx, rRx, rTx, ok := a.traffic.applySample(now, cur, found)
 	if !ok {
-		return false
+		changed := a.state.RateRx != 0 || a.state.RateTx != 0
+		a.state.RateRx, a.state.RateTx = 0, 0
+		return changed
 	}
 	changed := a.state.SessionRx != sRx || a.state.SessionTx != sTx || a.state.RateRx != rRx || a.state.RateTx != rTx
 	a.state.SessionRx = sRx
@@ -184,7 +237,13 @@ func (a *controller) captureTrafficLocked(now time.Time) error {
 	return a.flushTrafficLocked(now)
 }
 
-func (a *controller) flushTrafficLocked(now time.Time) error {
+func (a *controller) flushTrafficLocked(now time.Time) (err error) {
+	defer func() {
+		if a.state.StatsWarning != (err != nil) {
+			a.state.StatsWarning = err != nil
+			a.notifyLocked()
+		}
+	}()
 	if a.trafficUnsavedRx == 0 && a.trafficUnsavedTx == 0 {
 		return nil
 	}
@@ -238,12 +297,18 @@ func (a *controller) save(c config) error {
 	if a.taskDone != nil || (a.run != nil && a.state.Phase != "ready") {
 		return errors.New("дождитесь завершения текущей операции")
 	}
-	if err := a.writeProfile(c); err != nil {
+	managed := a.config.AccessID != ""
+	if c.AccessID != a.config.AccessID {
+		return errors.New("профиль изменился, обновите настройки")
+	}
+	if managed {
+		if err := a.writeProfile(c); err != nil {
+			return err
+		}
+	} else if err := a.effectiveConfig(c).validate(); err != nil {
 		return err
 	}
 	service := a.run
-	managed := a.config.AccessID != ""
-	profilePath := a.profile
 	if managed && service == nil {
 		a.state.Message = "Профиль сохранён."
 		a.state.MessageKind = msgKindSuccess
@@ -266,12 +331,25 @@ func (a *controller) save(c config) error {
 	go func() {
 		defer close(done)
 		var err error
+		var appliedHash string
+		var appliedVer uint64
 		saved := "Профиль сохранён."
 		if !managed {
-			err = publishDomains(a.ctx, profilePath)
+			appliedHash, appliedVer, err = publishDomainsWithVersion(a.ctx, c)
 			saved = "Профиль сохранён, домены опубликованы."
+			if err == nil {
+				c.PublishedPolicyHash = appliedHash
+				c.PublishedPolicyVersion = appliedVer
+			}
 		}
 		a.mu.Lock()
+		if !managed && err == nil {
+			if err = a.writeProfile(c); err != nil {
+				err = fmt.Errorf("VPS обновлён, локальная запись не удалась. Повторите сохранение. %w", err)
+			} else {
+				a.state.PublishedSeq++
+			}
+		}
 		if err == nil && a.ctx.Err() == nil && service != nil && a.run == service && service.Err() == nil {
 			a.reconnect = true
 			a.state.Phase = "stopping"
@@ -301,7 +379,8 @@ func (a *controller) save(c config) error {
 		} else if err != nil {
 			a.state.Issue = true
 			a.state.MessageKind = msgKindError
-			a.state.Message = "Профиль сохранён локально. " + err.Error()
+			a.state.NoticeSeq++
+			a.state.Message = "Изменения не сохранены. " + err.Error()
 		} else if a.state.Phase != "error" {
 			a.state.MessageKind = msgKindSuccess
 			a.state.Message = saved
@@ -333,23 +412,33 @@ func (a *controller) writeProfile(c config) error {
 	return nil
 }
 
-func (a *controller) effectiveConfig(c config) config {
+func (a *controller) effectiveConfigFrom(c config, work, preset string) config {
 	c.Transport = "global"
 	c.DNSEnabled = true
 	if c.AccessID != "" {
 		c.Access = nil
-		if saved, err := loadStoredAccess(a.work, c.AccessID); err == nil {
+		c.BackupAccess = nil
+		if saved, err := loadStoredAccess(work, c.AccessID); err == nil {
 			c.Access = &saved.Connection
+		}
+		if c.BackupAccessID != "" && c.BackupAccessID != c.AccessID {
+			if backup, err := loadStoredAccess(work, c.BackupAccessID); err == nil {
+				c.BackupAccess = &backup.Connection
+			}
 		}
 		return c
 	}
 	if c.HTTPSProxy == "" {
-		c.HTTPSProxy = a.preset
+		c.HTTPSProxy = preset
 	}
 	if c.UDPEnabled {
-		c.loadHysteriaProfiles(a.work)
+		c.loadHysteriaProfiles(work)
 	}
 	return c
+}
+
+func (a *controller) effectiveConfig(c config) config {
+	return a.effectiveConfigFrom(c, a.work, a.preset)
 }
 
 func (a *controller) downloadLocked(c config, connect bool) {
@@ -360,7 +449,7 @@ func (a *controller) downloadLocked(c config, connect bool) {
 	a.state.Phase = "idle"
 	a.state.Issue = false
 	a.state.MessageKind = msgKindInfo
-	a.state.Message = "Загружаем компоненты и проверяем SHA-256…"
+	a.state.Message = "Проверяем компоненты и загружаем недостающие…"
 	a.notifyLocked()
 	go func() {
 		defer close(done)
@@ -373,7 +462,7 @@ func (a *controller) downloadLocked(c config, connect bool) {
 		}
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		a.refreshToolsLocked()
+		a.toolsTUN = failure == nil
 		a.taskDone = nil
 		a.state.Task = ""
 		a.state.MessageKind = msgKindSuccess
@@ -396,6 +485,27 @@ func requiredComponents(_ config) []component {
 
 func (a *controller) startSaved() error {
 	a.mu.Lock()
+	if err := a.ctx.Err(); err != nil {
+		a.mu.Unlock()
+		return err
+	}
+	if a.run != nil || a.taskDone != nil {
+		a.mu.Unlock()
+		return errors.New("дождитесь завершения текущей операции")
+	}
+	snap := a.config
+	snap.Profiles = append([]keyProfileMeta(nil), a.config.Profiles...)
+	work, preset := a.work, a.preset
+	a.mu.Unlock()
+
+	// Perform DPAPI decryption and sing-box config validation outside a.mu
+	// so UI polling and status queries never block on disk or crypto I/O.
+	c := a.effectiveConfigFrom(snap, work, preset)
+	if err := c.validate(); err != nil {
+		return err
+	}
+
+	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err := a.ctx.Err(); err != nil {
 		return err
@@ -403,25 +513,12 @@ func (a *controller) startSaved() error {
 	if a.run != nil || a.taskDone != nil {
 		return errors.New("дождитесь завершения текущей операции")
 	}
-	c := a.effectiveConfig(a.config)
-	if err := c.validate(); err != nil {
-		return err
+	if a.config.AccessID != snap.AccessID {
+		return errors.New("профиль изменился, повторите подключение")
 	}
 	a.config = c
-	if a.missingComponent(c) != "" {
-		a.downloadLocked(c, true)
-		return nil
-	}
-	return a.launchLocked()
-}
-
-func (a *controller) missingComponent(c config) string {
-	for _, required := range requiredComponents(c) {
-		if !installed(a.tools, required) {
-			return required.file
-		}
-	}
-	return ""
+	a.downloadLocked(c, true)
+	return nil
 }
 
 func (a *controller) launchLocked() error {
@@ -431,6 +528,10 @@ func (a *controller) launchLocked() error {
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.run = &session{Context: ctx, cancel: cancel, done: make(chan struct{}), config: a.config}
 	a.state.Phase = "starting"
+	a.state.Health = connectionHealth{}
+	a.state.HealthWarning = ""
+	a.state.CheckWarning = ""
+	a.state.NetworkWarning = ""
 	a.state.Issue = false
 	a.state.MessageKind = msgKindInfo
 	a.state.Message = "Запускаем локальные службы…"
@@ -508,19 +609,19 @@ func (a *controller) check() error {
 	a.notifyLocked()
 	go func() {
 		defer close(done)
-		message := checkGlobal(service.Context, c)
-		kind := msgKindSuccess
-		if strings.Contains(message, "Ошибка") {
-			kind = msgKindError
-		} else if !strings.Contains(message, "работают") {
-			kind = msgKindWarning
-		}
+		message, kind, health := checkGlobalDetailed(service.Context, c)
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		a.taskDone = nil
 		a.state.Task = ""
 		if a.run == service && a.state.Phase == "ready" {
+			a.state.Health = health
 			a.state.Message = message
+			if kind == msgKindError || kind == msgKindWarning {
+				a.state.CheckWarning = message
+			} else if kind == msgKindSuccess {
+				a.state.CheckWarning = ""
+			}
 			a.state.MessageKind = kind
 			a.state.NoticeSeq++
 		}
@@ -539,54 +640,59 @@ func (a *controller) runServices(s *session, c config) {
 	a.finishSessionLocked(s, c, err, cancelled)
 }
 
-// Retry a single confirmed child crash per session. A failed cleanup, a
+// Retry confirmed child crashes with bounded backoff. A failed cleanup, a
 // missing worker, a cancelled start or a pending profile change must win.
 func (a *controller) serveWithRecovery(s *session, serve func(*session) error, delay time.Duration) error {
-	err := serve(s)
-	if _, ok := err.(retryableTunExit); !ok {
-		return err
-	}
-	a.mu.Lock()
-	if a.run != s || s.Err() != nil || a.worker == nil || a.state.Phase != "ready" || a.taskDone != nil || a.reconnect {
-		a.mu.Unlock()
-		return err
-	}
-	if saveErr := a.captureTrafficLocked(time.Now()); saveErr != nil {
-		a.mu.Unlock()
-		return errors.Join(err, saveErr)
-	}
-	s.recovering = true
-	a.traffic.reset()
-	a.state.ConnectedAt = ""
-	a.state.SessionRx, a.state.SessionTx, a.state.RateRx, a.state.RateTx = 0, 0, 0, 0
-	a.state.Phase = "starting"
-	a.state.MessageKind = msgKindWarning
-	a.state.Message = "Соединение прервано. Восстанавливаем подключение…"
-	a.state.DisconnectSeq++
-	a.notifyLocked()
-	a.mu.Unlock()
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-s.Done():
-		return nil
-	case <-timer.C:
-		if s.Err() != nil {
-			return nil
+	for attempt := 0; ; attempt++ {
+		err := serve(s)
+		if _, ok := err.(retryableTunExit); !ok || attempt >= 4 {
+			return err
 		}
-		return serve(s)
+		a.mu.Lock()
+		if a.run != s || s.Err() != nil || a.worker == nil || a.state.Phase != "ready" || a.taskDone != nil || a.reconnect {
+			a.mu.Unlock()
+			return err
+		}
+		_ = a.captureTrafficLocked(time.Now())
+		s.recovering = true
+		a.traffic.reset()
+		a.state.ConnectedAt = ""
+		a.state.SessionRx, a.state.SessionTx, a.state.RateRx, a.state.RateTx = 0, 0, 0, 0
+		a.state.Phase = "starting"
+		a.state.MessageKind = msgKindWarning
+		a.state.Message = "Соединение прервано. Восстанавливаем подключение…"
+		a.state.DisconnectSeq++
+		a.notifyLocked()
+		a.mu.Unlock()
+		wait := min(delay<<attempt, 30*time.Second)
+		if wait > 0 {
+			wait += time.Duration(rand.Int64N(int64(wait/5 + 1)))
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-s.Done():
+			timer.Stop()
+			return nil
+		case <-timer.C:
+			if s.Err() != nil {
+				return nil
+			}
+			continue
+		}
 	}
 }
 
 func (a *controller) finishSessionLocked(s *session, c config, err error, cancelled bool) {
 	wasReady := a.state.Phase == "ready"
 	if a.state.ConnectedAt != "" {
-		if saveErr := a.captureTrafficLocked(time.Now()); saveErr != nil {
-			err = errors.Join(err, fmt.Errorf("не удалось сохранить статистику: %w", saveErr))
-		}
+		_ = a.captureTrafficLocked(time.Now())
 	}
 	a.traffic.reset()
 	a.state.ConnectedAt = ""
+	a.state.Health = connectionHealth{}
+	a.state.HealthWarning = ""
+	a.state.CheckWarning = ""
+	a.state.NetworkWarning = ""
 	a.state.SessionRx = 0
 	a.state.SessionTx = 0
 	a.state.RateRx = 0
@@ -640,5 +746,148 @@ func waitPort(ctx context.Context, port int, exits <-chan error) error {
 			return err
 		case <-ticker.C:
 		}
+	}
+}
+
+const networkChangedWarning = "Изменилась доступность IPv6. Переподключитесь для обновления правил DNS."
+const relayUnavailable = "Не удалось подтвердить доступ через VPS. Проверьте соединение."
+const udpRelayUnavailable = "UDP через VPS не подтверждён. Голосовые и игровые соединения могут не работать."
+const dnsUnavailable = "Системный DNS не подтвердил маршрутизацию выбранных доменов."
+
+func stripHealthNotices(s string) string {
+	for _, msg := range []string{relayUnavailable, udpRelayUnavailable, dnsUnavailable} {
+		s = strings.ReplaceAll(s, msg, "")
+	}
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func composeHealthWarning(base string, h connectionHealth) string {
+	var parts []string
+	if base != "" {
+		parts = append(parts, base)
+	}
+	if h.VPS == healthDegraded || h.VPS == healthError || h.TCP == healthDegraded || h.TCP == healthError {
+		parts = append(parts, relayUnavailable)
+	} else {
+		if h.DNS == healthDegraded || h.DNS == healthError {
+			parts = append(parts, dnsUnavailable)
+		}
+		if h.UDP == healthDegraded || h.UDP == healthError {
+			parts = append(parts, udpRelayUnavailable)
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+// Relay reachability is separate from the state of the adapter and manual diagnostics.
+func (a *controller) watchRelay(ctx context.Context, s *session, c config, initial string, initialHealth connectionHealth) {
+	base := stripHealthNotices(initial)
+	health := initialHealth
+	if health.Adapter == "" {
+		health.Adapter = healthOK
+	}
+	if !c.UDPEnabled {
+		health.UDP = healthDisabled
+	}
+	changes := watchNetworkInterfaceChanges(ctx)
+	startIPv6 := physicalIPv6Available()
+	changed := false
+	for {
+		degraded := health.degraded()
+		delay := 2 * time.Minute
+		if degraded {
+			delay = 20 * time.Second
+		}
+		netEvent := false
+		select {
+		case <-ctx.Done():
+			return
+		case <-changes:
+			netEvent = true
+			// Collapse bursts and wait for address assignment before checking.
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(3 * time.Second):
+			}
+			select {
+			case <-changes:
+			default:
+			}
+			if next := physicalIPv6Available() != startIPv6; next != changed {
+				changed = next
+				flushWindowsDNS()
+				a.mu.Lock()
+				if ctx.Err() != nil || a.run != s || a.state.Phase != "ready" {
+					a.mu.Unlock()
+					return
+				}
+				a.state.NetworkWarning = ""
+				if changed {
+					a.state.NetworkWarning = networkChangedWarning
+					a.state.NoticeSeq++
+				}
+				a.notifyLocked()
+				a.mu.Unlock()
+			}
+		case <-time.After(delay):
+		}
+		nextHealth := health
+		if !tunnelInterfaceReady() {
+			nextHealth.Adapter = healthError
+		} else {
+			nextHealth.Adapter = healthOK
+		}
+		probe, cancel := context.WithTimeout(ctx, 12*time.Second)
+		tcpErr := verifyProxy(probe, c)
+		if tcpErr != nil {
+			nextHealth.TCP = healthDegraded
+			nextHealth.VPS = healthDegraded
+			if c.UDPEnabled {
+				nextHealth.UDP = healthDegraded
+			}
+		} else {
+			nextHealth.TCP = healthOK
+			nextHealth.VPS = healthOK
+			// Keep steady-state overhead minimal: only probe DNS/UDP when
+			// recovering from degradation or right after a network interface event.
+			if netEvent || health.DNS != healthOK {
+				nextHealth.DNS = probeDNSHealth(probe, c)
+			}
+			if c.UDPEnabled && (netEvent || health.UDP != healthOK) {
+				if udpErr := verifyUDPRelay(probe, c); udpErr != nil {
+					nextHealth.UDP = healthDegraded
+				} else {
+					nextHealth.UDP = healthOK
+				}
+			}
+		}
+		cancel()
+		if nextHealth == health {
+			continue
+		}
+		health = nextHealth
+		warning := composeHealthWarning(base, health)
+		a.mu.Lock()
+		if ctx.Err() != nil || a.run != s || a.state.Phase != "ready" {
+			a.mu.Unlock()
+			return
+		}
+		a.state.Health = health
+		a.state.HealthWarning = warning
+		if a.state.Task == "" {
+			if warning != "" {
+				a.state.Message = warning
+				a.state.MessageKind = msgKindWarning
+				a.state.Issue = true
+			} else {
+				a.state.Issue = false
+				a.state.Message = "Доступ через VPS подтверждён"
+				a.state.MessageKind = msgKindSuccess
+			}
+			a.state.NoticeSeq++
+		}
+		a.notifyLocked()
+		a.mu.Unlock()
 	}
 }

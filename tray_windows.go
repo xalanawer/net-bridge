@@ -14,7 +14,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-//go:generate go run ./scripts/genwinres.go -ico ui/utils/icon.ico -manifest scripts/NetBridge.manifest -version 0.1.0 -out netbridge_windows_amd64.syso
+//go:generate go run ./scripts/genwinres.go -ico ui/utils/icon.ico -manifest scripts/NetBridge.manifest -version 0.2.0 -out netbridge_windows_amd64.syso
 
 const (
 	// Offset well above WM_APP+1 (0x8001) used internally by AnyUI WakeUp().
@@ -69,6 +69,8 @@ var (
 	setWindowPos          = trayUser32.NewProc("SetWindowPos")
 	monitorFromWindow     = trayUser32.NewProc("MonitorFromWindow")
 	getMonitorInfo        = trayUser32.NewProc("GetMonitorInfoW")
+	shutdownBlockCreate   = trayUser32.NewProc("ShutdownBlockReasonCreate")
+	shutdownBlockDestroy  = trayUser32.NewProc("ShutdownBlockReasonDestroy")
 )
 
 type notificationIcon struct {
@@ -333,9 +335,24 @@ func (t *trayWindow) windowProc(hwnd, message, wParam, lParam, _, _ uintptr) uin
 		return 1
 	case message == wmEndSession:
 		if wParam != 0 {
-			// Synchronously tear down active TUN, restore NRPT and WinINet proxy before OS exits.
+			reason, _ := windows.UTF16PtrFromString("Restoring Windows network settings")
+			if shutdownBlockCreate.Find() == nil {
+				_, _, _ = shutdownBlockCreate.Call(hwnd, uintptr(unsafe.Pointer(reason)))
+				runtime.KeepAlive(reason)
+			}
+			// Restore user-session WinINet proxy immediately first (<50ms), then
+			// synchronously tear down active TUN and NRPT before OS exits.
 			if t.controller != nil {
+				t.controller.mu.Lock()
+				rootWork := t.controller.rootWork
+				t.controller.mu.Unlock()
+				if rootWork != "" {
+					_ = restoreSystemProxy(rootWork)
+				}
 				t.controller.close()
+			}
+			if shutdownBlockDestroy.Find() == nil {
+				_, _, _ = shutdownBlockDestroy.Call(hwnd)
 			}
 			if t.quit != nil {
 				t.quit()
@@ -343,7 +360,9 @@ func (t *trayWindow) windowProc(hwnd, message, wParam, lParam, _, _ uintptr) uin
 		}
 		return 0
 	case t.quitMessage != 0 && message == t.quitMessage:
-		if t.quit != nil {
+		// wParam == 1 comes from the installer/uninstaller and must cleanly
+		// stop the active TUN session and exit instead of blocking on a modal.
+		if t.quit != nil && (wParam == 1 || t.onCloseRequest == nil || !t.onCloseRequest()) {
 			t.quit()
 		}
 		return 0
@@ -419,6 +438,8 @@ func (t *trayWindow) openMenu() {
 			}
 		}
 	case menuQuit:
-		t.quit()
+		if t.onCloseRequest == nil || !t.onCloseRequest() {
+			t.quit()
+		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -39,7 +40,11 @@ func main() {
 }
 
 func run() error {
+	proxyGuard := flag.Bool("proxy-guard", false, "восстановить прокси при потере родительского процесса")
+	recoverProxy := flag.Bool("recover-proxy", false, "восстановить системный прокси после аварийного завершения")
+	publish := flag.Bool("publish-domains", false, "опубликовать правила Full VPS")
 	showVersion := flag.Bool("version", false, "показать версию NetBridge")
+	updateAck := flag.Bool("update-ack", false, "confirm startup to updater")
 	afterUpdate := flag.Uint("after-update", 0, "дождаться выхода предыдущей версии")
 	profileFlag := flag.String("config", "", "путь к локальному JSON-профилю")
 	tunnelWorker := flag.String("tun-worker", "", "внутренний процесс TUN")
@@ -51,13 +56,30 @@ func run() error {
 	quiet := flag.Bool("quiet", false, "не показывать диалоговые окна об ошибках")
 	flag.Parse()
 	quietMode = *quiet
+	if *proxyGuard {
+		return runProxyGuard()
+	}
+	if *recoverProxy {
+		return runRecoverProxy()
+	}
 	if *showVersion {
 		printVersion()
 		return nil
 	}
 	if *afterUpdate != 0 {
+		if *updateAck {
+			if _, err := loadConfig(*profileFlag); err != nil {
+				return err
+			}
+			if _, err := io.WriteString(os.Stdout, startupAck); err != nil {
+				return err
+			}
+		}
 		if err := waitForUpdateParent(uint32(*afterUpdate)); err != nil {
 			return err
+		}
+		if *updateAck {
+			quietMode = false
 		}
 	}
 	if *machineCleanup {
@@ -74,6 +96,9 @@ func run() error {
 			os.Exit(1)
 		}
 		return nil
+	}
+	if *publish {
+		return publishFromCLI()
 	}
 	mutexName, _ := windows.UTF16PtrFromString(`Local\NetBridge.Desktop`)
 	mutex, err := windows.CreateMutex(nil, true, mutexName)
@@ -99,8 +124,13 @@ func run() error {
 		return err
 	}
 	// Recover system proxy and remove stale ephemeral test profiles if a previous session crashed.
+	var proxyRestoreWarning string
 	if !tunnelInterfaceReady() {
-		_ = restoreSystemProxy(work)
+		if err := restoreSystemProxy(work); err != nil {
+			// Keep the snapshot on disk and surface a visible warning in the GUI
+			// rather than locking the user out of recovery controls.
+			proxyRestoreWarning = fmt.Sprintf("Не удалось восстановить системный прокси Windows (%v). Снимок сохранён для повторной попытки.", err)
+		}
 	}
 	cleanupTestClients(work)
 
@@ -134,13 +164,25 @@ func run() error {
 		profileOverride = profile
 	}
 	a := newController(c, profile, work)
+	if proxyRestoreWarning != "" {
+		a.mu.Lock()
+		a.state.ProxyRestoreWarning = proxyRestoreWarning
+		a.state.Issue = true
+		a.state.MessageKind = msgKindWarning
+		a.state.Message = proxyRestoreWarning
+		a.mu.Unlock()
+	}
 	defer a.close()
 	if *freshClient {
 		if err := a.startCleanClient(); err != nil {
 			return err
 		}
 	}
-	return runDesktop(a, profileOverride, *windowsStartup && !*freshClient)
+	err = runDesktop(a, profileOverride, *windowsStartup && !*freshClient)
+	if err != nil && *afterUpdate != 0 {
+		_ = rollbackPendingUpdate()
+	}
+	return err
 }
 
 func normalizePathForCompare(p string) string {
@@ -272,10 +314,13 @@ func runUninstallCleanup(quiet bool) error {
 	params, _ := windows.UTF16PtrFromString(paramStr)
 	proc, err := launchTunWorkerProcess(verb, file, params)
 	if err != nil {
+		if errors.Is(err, windows.ERROR_CANCELLED) {
+			return errors.New("подтверждение прав администратора (UAC) отменено; сетевые настройки и файлы NetBridge сохранены для повторной очистки")
+		}
 		return err
 	}
 	defer windows.CloseHandle(proc)
-	state, err := windows.WaitForSingleObject(proc, 30000)
+	state, err := windows.WaitForSingleObject(proc, 45000)
 	if err != nil {
 		return err
 	}
@@ -289,6 +334,7 @@ func runUninstallCleanup(quiet bool) error {
 	if code != 0 {
 		return errors.New("не удалось завершить очистку TUN")
 	}
+	clearProxyRecoveryRunOnce()
 	return nil
 }
 
@@ -352,7 +398,7 @@ func removeRuntimeFiles(root, runtimeDir, stateDir, logsDir string) error {
 	}
 	for _, path := range []string{
 		filepath.Join(runtimeDir, singBoxRuntimeFile), filepath.Join(runtimeDir, singBox.sidecar),
-		filepath.Join(runtimeDir, wintun.file), filepath.Join(stateDir, "fakeip-cache.db"),
+		filepath.Join(runtimeDir, wintun.file), filepath.Join(stateDir, "fakeip-cache.db"), filepath.Join(stateDir, "fakeip.generation"),
 		runtimeDir, stateDir, logsDir, root,
 	} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, windows.ERROR_DIR_NOT_EMPTY) {

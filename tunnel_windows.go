@@ -45,20 +45,27 @@ var (
 	secretURLPattern = regexp.MustCompile(`(?i)\b(https?|socks5?|hy2|hysteria2|naive\+https)://[^/\s@]*@`)
 	dohTokenPattern  = regexp.MustCompile(`(?i)/[^/?#\s]+/dns-query`)
 	invitePattern    = regexp.MustCompile(`(?i)netbridge://[^\s]+`)
-	passwordPattern  = regexp.MustCompile(`(?i)\b(owner|friend):[a-z0-9._~+%/=-]{24,}`)
+	passwordPattern  = regexp.MustCompile(`(?i)\b(owner|friend|guest-[a-z0-9_-]+):[a-z0-9._~+%/=-]{24,}`)
 	jsonPassPattern  = regexp.MustCompile(`(?i)"password"\s*:\s*"[^"]*"`)
 	queryPassPattern = regexp.MustCompile(`(?i)\bpassword=[^\s&"']+`)
 )
 
-func runTunSession(ctx context.Context, req tunStartRequest, runtimeDir, stateDir string, notifyReady func(string)) error {
+func runTunSession(ctx context.Context, req tunStartRequest, runtimeDir, stateDir string, notifyReady func(string, connectionHealth)) error {
 	if err := validateLocalToolsDir(req.ToolsDir); err != nil {
 		return err
 	}
 	c := req.Config
+	if c.LockLocalProxy {
+		if !accessIDPattern.MatchString(req.LocalSecret) {
+			return errors.New("неверный идентификатор локального прокси")
+		}
+		c.localSecret = req.LocalSecret
+	}
 	c.Transport = "global"
 	c.UDP = req.UDP
 	c.DiscordUDP = req.DiscordUDP
 	c.Access = req.Access
+	c.BackupAccess = req.BackupAccess
 	if err := stageVerifiedBinariesWithACL(req.ToolsDir, runtimeDir, []verifiedBinary{
 		{name: singBox.file, destName: singBoxRuntimeFile, digest: singBoxDigest},
 		{name: singBox.sidecar, digest: cronetDigest},
@@ -69,8 +76,14 @@ func runTunSession(ctx context.Context, req tunStartRequest, runtimeDir, stateDi
 	if ctx.Err() != nil {
 		return nil
 	}
+	if err := c.nextFakePool(stateDir, true); err != nil {
+		return err
+	}
 	ipv6 := physicalIPv6Available()
 	port, portWarning := availableAntigravityProxyPort(c)
+	if localRangeConflict() {
+		portWarning = strings.TrimSpace(portWarning + " Диапазон TUN или FakeIP пересекается с локальной сетью.")
+	}
 	err := runSingBoxSession(ctx, c, ipv6, port, portWarning, runtimeDir, stateDir, notifyReady)
 	if err == errAntigravityPortConflict && ctx.Err() == nil {
 		conflictWarn := "Локальный порт Antigravity (53129) занят другой программой — прокси совместимости отключён."
@@ -80,6 +93,9 @@ func runTunSession(ctx context.Context, req tunStartRequest, runtimeDir, stateDi
 }
 
 func availableAntigravityProxyPort(c config) (int, string) {
+	if c.LockLocalProxy {
+		return 0, ""
+	}
 	proxyDomains, _ := domainRules(c.ProxyDomains)
 	dnsExact, dnsSuffix, _ := parseDomainRules(c.DNSDomains)
 	if c.AccessID != "" || c.Access != nil {
@@ -152,7 +168,7 @@ func watchNetworkInterfaceChanges(ctx context.Context) <-chan struct{} {
 	return ch
 }
 
-func runSingBoxSession(ctx context.Context, c config, ipv6 bool, antigravityPort int, startupWarn, runtimeDir, stateDir string, notifyReady func(string)) (result error) {
+func runSingBoxSession(ctx context.Context, c config, ipv6 bool, antigravityPort int, startupWarn, runtimeDir, stateDir string, notifyReady func(string, connectionHealth)) (result error) {
 	cacheFile := ""
 	if stateDir != "" {
 		cacheFile = filepath.Join(stateDir, "fakeip-cache.db")
@@ -266,11 +282,54 @@ func runSingBoxSession(ctx context.Context, c config, ipv6 bool, antigravityPort
 			}
 			flushWindowsDNS()
 			lastFlush = time.Now()
-			if c.Access != nil {
+			health := connectionHealth{
+				Adapter: healthOK,
+				DNS:     healthUnknown,
+				TCP:     healthUnknown,
+				UDP:     healthDisabled,
+				VPS:     healthUnknown,
+			}
+			if c.UDPEnabled {
+				health.UDP = healthUnknown
+			}
+			{
 				// A listening local port can precede URLTest's first selection.
-				// Exercise the aggregate route before advertising it as ready.
+				// Exercise TCP, DNS, and UDP (when enabled) separately before
+				// advertising readiness so degraded states are never masked.
 				probeCtx, cancel := context.WithDeadline(ctx, deadline)
-				probeErr := verifyProxy(probeCtx, c)
+				tcpErr := verifyProxy(probeCtx, c)
+				if ctx.Err() != nil {
+					cancel()
+					return nil
+				}
+				select {
+				case <-exited:
+					cancel()
+					return formatSingBoxExitError(waitErr, string(logTail.data[:logTail.used]), logTail.truncated)
+				default:
+				}
+				if tcpErr != nil {
+					health.TCP = healthDegraded
+					health.VPS = healthDegraded
+					warnings = append(warnings, relayUnavailable)
+				} else {
+					health.TCP = healthOK
+					health.VPS = healthOK
+				}
+				health.DNS = probeDNSHealth(probeCtx, c)
+				if health.DNS == healthDegraded {
+					warnings = append(warnings, dnsUnavailable)
+				}
+				if c.UDPEnabled {
+					if tcpErr != nil {
+						health.UDP = healthDegraded
+					} else if udpErr := verifyUDPRelay(probeCtx, c); udpErr != nil {
+						health.UDP = healthDegraded
+						warnings = append(warnings, udpRelayUnavailable)
+					} else {
+						health.UDP = healthOK
+					}
+				}
 				cancel()
 				if ctx.Err() != nil {
 					return nil
@@ -280,11 +339,8 @@ func runSingBoxSession(ctx context.Context, c config, ipv6 bool, antigravityPort
 					return formatSingBoxExitError(waitErr, string(logTail.data[:logTail.used]), logTail.truncated)
 				default:
 				}
-				if probeErr != nil {
-					warnings = append(warnings, "Не удалось подтвердить доступ через VPS. Проверьте соединение.")
-				}
 			}
-			notifyReady(strings.Join(warnings, " "))
+			notifyReady(strings.Join(warnings, " "), health)
 			ready = true
 			ticker.Stop()
 			tickC = nil
@@ -474,23 +530,93 @@ func tunnelInterfaceReady() bool {
 	return false
 }
 
+// A global address by itself may belong to a disconnected or host-only
+// network. Verify both an active non-TUN adapter with a link-local/global
+// IPv6 gateway AND a live kernel IPv6 default route (zero packets sent).
 func physicalIPv6Available() bool {
-	ifaces, err := net.Interfaces()
+	hasAdapterV6 := false
+	size := uint32(15 << 10)
+	for attempts := 0; attempts < 3 && size > 0 && size <= 16<<20; attempts++ {
+		b := make([]byte, size)
+		head := (*windows.IpAdapterAddresses)(unsafe.Pointer(&b[0]))
+		err := windows.GetAdaptersAddresses(windows.AF_INET6, windows.GAA_FLAG_INCLUDE_GATEWAYS, 0, head, &size)
+		if err == windows.ERROR_BUFFER_OVERFLOW {
+			continue
+		}
+		if err != nil {
+			return false
+		}
+		for a := head; a != nil; a = a.Next {
+			if a.OperStatus != windows.IfOperStatusUp || a.IfType == windows.IF_TYPE_SOFTWARE_LOOPBACK || windows.UTF16PtrToString(a.FriendlyName) == tunnelName {
+				continue
+			}
+			gateway := false
+			for g := a.FirstGatewayAddress; g != nil; g = g.Next {
+				if g.Address.Sockaddr == nil {
+					continue
+				}
+				addr, _ := g.Address.Sockaddr.Sockaddr()
+				if v, ok := addr.(*syscall.SockaddrInet6); ok && v.Addr != [16]byte{} {
+					gateway = true
+					break
+				}
+			}
+			if !gateway {
+				continue
+			}
+			for u := a.FirstUnicastAddress; u != nil; u = u.Next {
+				if u.Address.Sockaddr == nil {
+					continue
+				}
+				addr, _ := u.Address.Sockaddr.Sockaddr()
+				if v, ok := addr.(*syscall.SockaddrInet6); ok && isPublicUnicastIP(netip.AddrFrom16(v.Addr)) {
+					hasAdapterV6 = true
+					break
+				}
+			}
+			if hasAdapterV6 {
+				break
+			}
+		}
+		break
+	}
+	if !hasAdapterV6 {
+		return false
+	}
+	// Confirm the Windows IPv6 routing table actually selects a public physical
+	// source address for an external IPv6 target (UDP Dial does not send packets).
+	conn, err := net.Dial("udp6", "[2606:4700:4700::1111]:443")
 	if err != nil {
 		return false
 	}
+	defer conn.Close()
+	if la, ok := conn.LocalAddr().(*net.UDPAddr); ok {
+		if ip, ok := netip.AddrFromSlice(la.IP); ok {
+			ip = ip.Unmap()
+			return ip.Is6() && isPublicUnicastIP(ip) && ip.String() != tunnelAddressIPv6
+		}
+	}
+	return false
+}
+
+// Only compare addresses assigned to active interfaces. Routing-table
+// conflicts require a separate check on the host.
+func localRangeConflict() bool {
+	ifaces, _ := net.Interfaces()
 	for _, iface := range ifaces {
 		if iface.Name == tunnelName || iface.Flags&net.FlagUp == 0 {
 			continue
 		}
-		addresses, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, address := range addresses {
-			prefix, err := netip.ParsePrefix(address.String())
-			if err == nil && prefix.Addr().Is6() && isPublicUnicastIP(prefix.Addr()) {
-				return true
+		addrs, _ := iface.Addrs()
+		for _, addr := range addrs {
+			p, err := netip.ParsePrefix(addr.String())
+			if err != nil || p.Bits() == 0 {
+				continue
+			}
+			for _, r := range []string{fakeIPv4, fakeIPv6, tunnelAddress + "/30", tunnelAddressIPv6 + "/126"} {
+				if p.Overlaps(netip.MustParsePrefix(r)) {
+					return true
+				}
 			}
 		}
 	}
@@ -572,12 +698,51 @@ func diagnosticAnswersMatch(addresses []net.IP, fakeNet *net.IPNet, routed bool)
 	return len(addresses) > 0
 }
 
-func checkGlobal(ctx context.Context, c config) string {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+func probeDNSHealth(ctx context.Context, c config) string {
+	dnsCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	_, fakeNet, _ := net.ParseCIDR(fakeIPv4)
+	directHost, target := diagnosticTargets(c)
+	if target != "" {
+		addrs, err := net.DefaultResolver.LookupIP(dnsCtx, "ip4", target)
+		if err != nil || !diagnosticAnswersMatch(addrs, fakeNet, true) {
+			return healthDegraded
+		}
+	}
+	if directHost != "" {
+		addrs, err := net.DefaultResolver.LookupIP(dnsCtx, "ip4", directHost)
+		if err != nil || !diagnosticAnswersMatch(addrs, fakeNet, false) {
+			return healthDegraded
+		}
+	}
+	if target == "" && directHost == "" {
+		return healthUnknown
+	}
+	return healthOK
+}
+
+func checkGlobal(ctx context.Context, c config) (string, string) {
+	msg, kind, _ := checkGlobalDetailed(ctx, c)
+	return msg, kind
+}
+
+func checkGlobalDetailed(ctx context.Context, c config) (string, string, connectionHealth) {
+	health := connectionHealth{
+		Adapter: healthError,
+		DNS:     healthUnknown,
+		TCP:     healthUnknown,
+		UDP:     healthDisabled,
+		VPS:     healthUnknown,
+	}
+	if c.UDPEnabled {
+		health.UDP = healthUnknown
+	}
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	if !tunnelInterfaceReady() {
-		return "Ошибка: адаптер NetBridge недоступен"
+		return "Ошибка: адаптер NetBridge недоступен", msgKindError, health
 	}
+	health.Adapter = healthOK
 	_, fakeNet, _ := net.ParseCIDR(fakeIPv4)
 	directHost, target := diagnosticTargets(c)
 	transport := &http.Transport{}
@@ -588,23 +753,45 @@ func checkGlobal(ctx context.Context, c config) string {
 	if directHost != "" {
 		addresses, err := net.DefaultResolver.LookupIP(ctx, "ip4", directHost)
 		if err != nil {
-			return "Ошибка DNS обычных сайтов: " + err.Error()
+			health.DNS = healthError
+			return "Ошибка DNS обычных сайтов: " + err.Error(), msgKindError, health
 		}
 		if !diagnosticAnswersMatch(addresses, fakeNet, false) {
-			return "Ошибка DNS обычных сайтов: не получены прямые адреса"
+			health.DNS = healthError
+			return "Ошибка DNS обычных сайтов: не получены прямые адреса", msgKindError, health
 		}
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+directHost+"/", nil)
 		resp, err := client.Do(req)
 		if err != nil {
-			return "DNS обычных сайтов работает. Ошибка прямого HTTPS: " + err.Error()
+			health.DNS = healthOK
+			return "DNS обычных сайтов работает. Ошибка прямого HTTPS: " + err.Error(), msgKindError, health
 		}
 		resp.Body.Close()
 		if resp.StatusCode >= 400 {
-			return fmt.Sprintf("Ошибка прямого HTTPS: %s вернул HTTP %d", directHost, resp.StatusCode)
+			health.DNS = healthOK
+			return fmt.Sprintf("Ошибка прямого HTTPS: %s вернул HTTP %d", directHost, resp.StatusCode), msgKindError, health
+		}
+	}
+	if err := verifyProxy(ctx, c); err != nil {
+		health.TCP = healthError
+		health.VPS = healthError
+		return "Ошибка доступа к VPS (TCP): " + err.Error(), msgKindError, health
+	}
+	health.TCP = healthOK
+	health.VPS = healthOK
+	if c.UDPEnabled {
+		if udpErr := verifyUDPRelay(ctx, c); udpErr != nil {
+			health.UDP = healthDegraded
+		} else {
+			health.UDP = healthOK
 		}
 	}
 	if target == "" {
-		return "Системный DNS и прямой HTTPS доступны. Среди проверочных адресов нет домена для проверки TUN"
+		health.DNS = healthOK
+		if health.UDP == healthDegraded {
+			return "TCP через VPS и прямой HTTPS работают, но UDP-реле не ответило", msgKindWarning, health
+		}
+		return "Системный DNS и прямой HTTPS доступны. Среди проверочных адресов нет домена для проверки TUN", msgKindWarning, health
 	}
 	targetURL := "https://" + target + "/"
 	if target == "www.youtube.com" {
@@ -612,23 +799,59 @@ func checkGlobal(ctx context.Context, c config) string {
 	}
 	addresses, err := net.DefaultResolver.LookupIP(ctx, "ip4", target)
 	if err != nil {
-		return "Ошибка системного DNS: " + err.Error()
+		health.DNS = healthError
+		return "Ошибка системного DNS: " + err.Error(), msgKindError, health
 	}
 	// All selected domains (both Proxy and DNS in both Self-Hosted and Full VPS) use FakeIP.
 	if !diagnosticAnswersMatch(addresses, fakeNet, true) {
-		return "Ошибка: Windows использует другой DNS или старый DNS-кэш"
+		health.DNS = healthError
+		return "Ошибка: Windows использует другой DNS или старый DNS-кэш", msgKindError, health
 	}
+	health.DNS = healthOK
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	resp, err := client.Do(req)
 	if err != nil {
-		return "Ошибка HTTPS через TUN: " + err.Error()
+		health.TCP = healthDegraded
+		return "Ошибка HTTPS через TUN: " + err.Error(), msgKindError, health
 	}
 	resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return fmt.Sprintf("Системный DNS работает. %s вернул HTTP %d", target, resp.StatusCode)
+		return fmt.Sprintf("Системный DNS работает. %s вернул HTTP %d", target, resp.StatusCode), msgKindWarning, health
+	}
+	if health.UDP == healthDegraded {
+		return "DNS и TCP через VPS работают, но UDP-реле не подтверждено", msgKindWarning, health
 	}
 	if directHost == "" {
-		return "HTTPS через TUN доступен. Все проверочные адреса направлены через TUN, прямое соединение не проверено"
+		return "HTTPS через TUN доступен. Все проверочные адреса направлены через TUN, прямое соединение не проверено", msgKindWarning, health
 	}
-	return "Системный DNS и HTTPS через TUN работают"
+	if c.UDPEnabled {
+		return "DNS, TCP и UDP через VPS работают", msgKindSuccess, health
+	}
+	return "Системный DNS и HTTPS через TUN работают", msgKindSuccess, health
+}
+
+const fakeIPGenerations = 8
+
+// Advance only when launching the real worker. Eight disjoint in-memory /18
+// IPv4 (16k entries max) and /116 IPv6 (4k entries max) generations bound
+// memory growth and avoid reusing recently cached answers across reconnects.
+// Keep a single non-sensitive byte, never the domain-to-address mapping.
+func (c *config) nextFakePool(stateDir string, admin bool) error {
+	path := filepath.Join(stateDir, "fakeip.generation")
+	raw, err := readAdminRegularFileSafe(path, 1, admin)
+	next := byte(1)
+	if err == nil {
+		if len(raw) != 1 || raw[0] >= fakeIPGenerations {
+			return errors.New("повреждён счётчик диапазонов FakeIP")
+		}
+		next = (raw[0] + 1) % fakeIPGenerations
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := writeFileAtomicSafe(path, []byte{next}, admin); err != nil {
+		return err
+	}
+	c.fakePool4 = fmt.Sprintf("198.%d.%d.0/18", 18+next/4, 64*(next%4))
+	c.fakePool6 = fmt.Sprintf("2001:2:0:%x::/116", next)
+	return nil
 }

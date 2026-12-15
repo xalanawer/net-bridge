@@ -39,14 +39,27 @@ func run() error {
 	publish := flag.Bool("publish", false, "enable advertised address rewrites after public SNI verification")
 	check := flag.Bool("check", false, "validate options and rules without binding ports")
 	maxSNIConns := flag.Int("max-sni-conns", 256, "maximum concurrent SNI relay connections")
+	maxPerIP := flag.Int("max-per-ip", defaultMaxPerIP, "maximum concurrent SNI connections per client IP")
+	maxDoHActive := flag.Int("max-doh-active", 32, "maximum concurrent DoH upstream lookups")
+	maxDoHConns := flag.Int("max-doh-conns", 64, "maximum concurrent DoH HTTP connections")
 	sniIdleTimeout := flag.Duration("sni-idle-timeout", 10*time.Minute, "idle timeout for relayed TLS streams")
+	metricsInterval := flag.Duration("metrics-interval", 0, "log privacy-safe aggregate counts, 0 to disable")
 	flag.Parse()
 
 	if *maxSNIConns < 1 || *maxSNIConns > 65535 {
 		return errors.New("max-sni-conns must be between 1 and 65535")
 	}
+	if *maxPerIP < 1 || *maxPerIP > 65535 {
+		return errors.New("max-per-ip must be between 1 and 65535")
+	}
+	if *maxDoHActive < 1 || *maxDoHActive > 512 || *maxDoHConns < *maxDoHActive || *maxDoHConns > 4096 {
+		return errors.New("invalid DoH concurrency limits")
+	}
 	if *sniIdleTimeout <= 0 {
 		return errors.New("sni-idle-timeout must be positive")
+	}
+	if *metricsInterval != 0 && *metricsInterval < time.Second {
+		return errors.New("metrics-interval must be 0 or at least 1s")
 	}
 
 	bindDNS, err := netip.ParseAddrPort(*dnsBind)
@@ -106,14 +119,16 @@ func run() error {
 		var dialer net.Dialer
 		return dialer.DialContext(ctx, network, resolver.String())
 	}}
+	metrics := &serverMetrics{}
 	doh := &http.Server{
 		Handler: dohHandler{
 			path:     path,
 			pathPtr:  &pathPtr,
 			upstream: resolver.String(),
 			routes:   &policy,
-			active:   make(chan struct{}, 32),
+			active:   make(chan struct{}, *maxDoHActive),
 			localPtr: &localPtr,
+			metrics:  metrics,
 		},
 		ReadTimeout: 5 * time.Second, WriteTimeout: 12 * time.Second,
 		IdleTimeout: 15 * time.Second, MaxHeaderBytes: 96 << 10,
@@ -124,14 +139,33 @@ func run() error {
 	defer sniShutdownCancel()
 	relay := &sniRelay{
 		routes: &policy, local: &localPtr, connections: make(chan struct{}, *maxSNIConns),
-		resolver: addressResolver, idleTimeout: *sniIdleTimeout, shutdown: sniShutdownCtx, wg: &sniWG,
+		resolver: addressResolver, idleTimeout: *sniIdleTimeout, maxPerIP: *maxPerIP,
+		shutdown: sniShutdownCtx, wg: &sniWG, metrics: metrics,
+	}
+	if *metricsInterval > 0 {
+		go func() {
+			ticker := time.NewTicker(*metricsInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-sniShutdownCtx.Done():
+					return
+				case <-ticker.C:
+					log.Printf("metrics doh_req=%d doh_rewritten=%d doh_plain=%d doh_busy=%d doh_err=%d sni_ok=%d sni_rej=%d sni_ip_rej=%d sni_cap_rej=%d sni_dial_err=%d sni_active=%d",
+						metrics.dohRequests.Load(), metrics.dohRewritten.Load(), metrics.dohPlain.Load(),
+						metrics.dohBusy.Load(), metrics.dohErrors.Load(), metrics.sniAccepted.Load(),
+						metrics.sniRejected.Load(), metrics.sniPerIPRejected.Load(), metrics.sniLimitRejected.Load(),
+						metrics.sniDialFailed.Load(), metrics.sniActive.Load())
+				}
+			}
+		}()
 	}
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, syscall.SIGHUP, syscall.SIGTERM, os.Interrupt)
 	defer signal.Stop(signals)
 	failures := make(chan error, 2)
 	go func() {
-		if err := doh.Serve(netutil.LimitListener(dohListener, 64)); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := doh.Serve(netutil.LimitListener(dohListener, *maxDoHConns)); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			failures <- err
 		}
 	}()

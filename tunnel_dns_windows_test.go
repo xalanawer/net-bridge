@@ -26,9 +26,7 @@ func TestTunnelDNSUsesSeparateResolvers(t *testing.T) {
 		t.Fatal(err)
 	}
 	toolsDir := filepath.Join(cache, "NetBridge", "tools")
-	if !installed(toolsDir, singBox) {
-		t.Skip("sing-box must be staged first")
-	}
+	requireSingBox(t, toolsDir)
 	primary := serveTunnelTestDNS(t, "192.0.2.10", true)
 	smart := serveTunnelTestDNS(t, "192.0.2.30", false)
 	c := config{
@@ -45,10 +43,10 @@ func TestTunnelDNSUsesSeparateResolvers(t *testing.T) {
 	if err := json.Unmarshal(generated, &settings); err != nil {
 		t.Fatal(err)
 	}
-	resolvers := map[string]int{networkDNSTag: primary, "smart": smart}
+	resolvers := map[string]int{networkDNSTag: primary, "smart": smart, "private-dns": smart}
 	options := settings["dns"].(map[string]any)
 	servers := options["servers"].([]any)
-	if options["final"] != networkDNSTag || settings["route"].(map[string]any)["final"] != "direct" || len(servers) != 3 {
+	if options["final"] != networkDNSTag || settings["route"].(map[string]any)["final"] != "direct" || len(servers) != 4 {
 		t.Fatal("ordinary domains must use the network DNS and direct routing")
 	}
 	for i, entry := range servers {
@@ -74,7 +72,8 @@ func TestTunnelDNSUsesSeparateResolvers(t *testing.T) {
 	listener.Close()
 	settings["inbounds"] = []map[string]any{{"tag": "dns-test", "type": "direct", "listen": "127.0.0.1", "listen_port": port, "network": "udp"}}
 	settings["route"] = map[string]any{
-		"final": "direct", "default_domain_resolver": networkDNSTag,
+		"rule_set": settings["route"].(map[string]any)["rule_set"],
+		"final":    "direct", "default_domain_resolver": networkDNSTag,
 		"rules": []map[string]any{{"inbound": "dns-test", "action": "hijack-dns"}},
 	}
 	data, err := json.Marshal(settings)
@@ -113,6 +112,8 @@ func TestTunnelDNSUsesSeparateResolvers(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+	_, pool, _ := net.ParseCIDR(fakeIPv4)
+	used := map[string]bool{}
 	for _, tc := range []struct {
 		name, address string
 		rcode         int
@@ -121,8 +122,8 @@ func TestTunnelDNSUsesSeparateResolvers(t *testing.T) {
 		{"servfail.example.net.", "", dns.RcodeServerFailure},
 		{"absent.example.net.", "", dns.RcodeNameError},
 		{"resolver.home.arpa.", "", dns.RcodeServerFailure},
-		{"smart.example.net.", "192.0.2.30", dns.RcodeSuccess},
-		{"proxy.example.net.", "198.18.0.2", dns.RcodeSuccess},
+		{"smart.example.net.", "fake", dns.RcodeSuccess},
+		{"proxy.example.net.", "fake", dns.RcodeSuccess},
 	} {
 		reply, err := query(tc.name, dns.TypeA, 4*time.Second)
 		if err != nil {
@@ -136,6 +137,13 @@ func TestTunnelDNSUsesSeparateResolvers(t *testing.T) {
 				t.Fatalf("%s: answers = %v", tc.name, reply.Answer)
 			}
 			record, ok := reply.Answer[0].(*dns.A)
+			if ok && tc.address == "fake" {
+				if !pool.Contains(record.A) || used[record.A.String()] {
+					t.Fatalf("invalid or duplicate fake address %v", record.A)
+				}
+				used[record.A.String()] = true
+				continue
+			}
 			if !ok || record.A.String() != tc.address {
 				t.Fatalf("%s: answer = %v, want %s", tc.name, reply.Answer[0], tc.address)
 			}

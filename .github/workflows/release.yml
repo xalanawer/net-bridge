@@ -58,6 +58,7 @@ jobs:
           go vet ./server/...
           go test -race -count=1 ./server/...
           python3 -m py_compile server/selfhost/install.py
+          python3 -m unittest server.test_publish
           python3 -m unittest discover -s server/selfhost -p "*test*.py" -v
           go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./server/...
       - name: Scan tracked release sources
@@ -68,7 +69,10 @@ jobs:
   build:
     name: Build Release Artifacts
     needs: verify
-    runs-on: windows-latest
+    runs-on: ${{ vars.NB_WINDOWS_RUNNER || 'windows-latest' }}
+    env:
+      NB_SIGN_THUMBPRINT: ${{ vars.NB_SIGN_THUMBPRINT }}
+      NB_REQUIRE_SIGNING: ${{ vars.NB_REQUIRE_SIGNING }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -90,6 +94,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'go vet failed.' }
           go vet -tags netbridge_integration ./...
           if ($LASTEXITCODE -ne 0) { throw 'Integration package vet failed.' }
+          $env:NB_STAGE_TEST_TOOLS = '1'
+          go test -tags netbridge_integration -run '^(TestGeneratedRelayACL|TestSTUNResponseValidation|TestTunnelDNSUsesSeparateResolvers|TestSingBoxCheckAcceptsGeneratedConfigs)$' -count=1 .
+          if ($LASTEXITCODE -ne 0) { throw 'Network integration tests failed.' }
           $env:CGO_ENABLED = '1'
           go test -race -count=1 . ./internal/...
           if ($LASTEXITCODE -ne 0) { throw 'Windows client race tests failed.' }
@@ -123,6 +130,7 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or -not $anyUI) { throw 'AnyUI module directory is unavailable.' }
           & $iscc "/DAppVersion=$ver" "/DAppFileVersion=$fileVer" "/DDistDir=..\dist" "/DAnyUIDir=$anyUI" "/DWintunDir=..\dist\wintun" ".\scripts\installer.iss"
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          ./scripts/SignArtifact.ps1 -Path "dist/NetBridge-$ver-win-x64-setup.exe"
 
       - name: Verify release artifact set and generate SHA256SUMS.txt
         shell: pwsh

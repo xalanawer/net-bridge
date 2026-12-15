@@ -96,6 +96,7 @@ jobs:
       - name: Syntax check and unit tests
         run: |
           python3 -m py_compile server/selfhost/install.py
+          python3 -m unittest server.test_publish
           python3 -m unittest discover -s server/selfhost -p "*test*.py" -v
 
   secret-and-leak-check:
@@ -135,7 +136,9 @@ jobs:
           python-version: "3.12"
 
       - name: Check generated relay policy and STUN parsing offline
-        run: go test -tags netbridge_integration -run '^(TestGeneratedRelayACL|TestSTUNResponseValidation)$' -count=1 .
+        env:
+          NB_STAGE_TEST_TOOLS: "1"
+        run: go test -tags netbridge_integration -run '^(TestGeneratedRelayACL|TestSTUNResponseValidation|TestTunnelDNSUsesSeparateResolvers|TestSingBoxCheckAcceptsGeneratedConfigs)$' -count=1 .
 
       - name: Run Windows unit tests (with race detector)
         shell: pwsh

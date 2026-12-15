@@ -134,3 +134,17 @@ func TestLookupEvictsLRUWhenCacheFull(t *testing.T) {
 		t.Fatal("expected least-recently-used entry to be evicted even when it has a long TTL")
 	}
 }
+
+func TestCacheHitSurvivesFullPendingQueue(t *testing.T) {
+	r := newResolver("127.0.0.1:1")
+	for range cap(r.pending) {
+		r.pending <- struct{}{}
+	}
+	r.putCacheLocked("example.net.", net.IPv4(8, 8, 4, 4), 60, time.Now())
+	if ip, _, code := r.lookup("EXAMPLE.NET"); code != dns.RcodeSuccess || !ip.Equal(net.IPv4(8, 8, 4, 4)) {
+		t.Fatal(ip, code)
+	}
+	if _, _, code := r.lookup("cold.example.net"); code != dns.RcodeServerFailure || r.busy.Load() != 1 || r.hits.Load() != 1 {
+		t.Fatal(code)
+	}
+}

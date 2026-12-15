@@ -40,13 +40,15 @@ const (
 )
 
 type serviceTestItem struct {
-	Name     string
-	Host     string
-	URL      string
-	Status   serviceTestStatus
-	Latency  time.Duration
-	ErrCode  serviceTestErrCode
-	HTTPCode int
+	Name      string
+	Host      string
+	URL       string
+	Status    serviceTestStatus
+	Latency   time.Duration
+	ErrCode   serviceTestErrCode
+	HTTPCode  int
+	Challenge bool
+	ViaTUN    bool
 }
 
 type serviceTestSnapshot struct {
@@ -153,6 +155,8 @@ func (r *serviceTestRunner) start(parent context.Context, onUpdate func(), onFin
 		r.items[i].Latency = 0
 		r.items[i].ErrCode = testErrNone
 		r.items[i].HTTPCode = 0
+		r.items[i].Challenge = false
+		r.items[i].ViaTUN = false
 	}
 	probeFn := r.probe
 	if probeFn == nil {
@@ -186,6 +190,7 @@ func (r *serviceTestRunner) start(parent context.Context, onUpdate func(), onFin
 			}
 
 			reqCtx, reqCancel := context.WithTimeout(ctx, 6*time.Second)
+			viaTUN := isHostFakeIP(reqCtx, target.Host)
 			latency, httpCode, errCode := probeFn(reqCtx, target)
 			reqCancel()
 
@@ -201,6 +206,8 @@ func (r *serviceTestRunner) start(parent context.Context, onUpdate func(), onFin
 			r.items[i].Latency = latency
 			r.items[i].HTTPCode = httpCode
 			r.items[i].ErrCode = errCode
+			r.items[i].ViaTUN = viaTUN
+			r.items[i].Challenge = errCode == testErrNone && httpCode == http.StatusForbidden
 			if errCode == testErrNone {
 				r.items[i].Status = testStatusOK
 				okCount++
@@ -229,10 +236,24 @@ func (r *serviceTestRunner) start(parent context.Context, onUpdate func(), onFin
 	}()
 }
 
+func isHostFakeIP(ctx context.Context, host string) bool {
+	if host == "" {
+		return false
+	}
+	_, fakeNet, _ := net.ParseCIDR(fakeIPv4)
+	lookupCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	addrs, err := net.DefaultResolver.LookupIP(lookupCtx, "ip4", host)
+	if err != nil || len(addrs) == 0 {
+		return false
+	}
+	return diagnosticAnswersMatch(addrs, fakeNet, true)
+}
+
 func probeServiceHTTP(ctx context.Context, item serviceTestItem) (time.Duration, int, serviceTestErrCode) {
 	dialer := &net.Dialer{Timeout: 5 * time.Second}
 	tr := &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
+		Proxy:                 nil,
 		DialContext:           dialer.DialContext,
 		ForceAttemptHTTP2:     true,
 		DisableKeepAlives:     true,
@@ -325,7 +346,12 @@ func classifyServiceProbeError(err error) serviceTestErrCode {
 func (d *desktop) startServiceTests() {
 	var parent context.Context
 	if d.controller != nil {
+		d.controller.mu.Lock()
 		parent = d.controller.ctx
+		if d.controller.run != nil {
+			parent = d.controller.run.Context
+		}
+		d.controller.mu.Unlock()
 	}
 	d.tests.start(parent, func() {
 		d.dispatchUI(func() {})
@@ -519,9 +545,18 @@ func (d *desktop) drawServiceTestRow(u *anyui.UI, tr *uiStrings, idx int, item s
 		if ms < 1 {
 			ms = 1
 		}
-		statusText = fmt.Sprintf(tr.TestsLatencyFmt, ms)
-		statusCol = uiPalette.StatusSuccessText
-		dotCol = uiPalette.StatusSuccess
+		if item.Challenge {
+			statusText = fmt.Sprintf("403 CF · %d ms", ms)
+			statusCol = uiPalette.StatusWarningText
+			dotCol = uiPalette.StatusWarning
+		} else {
+			statusText = fmt.Sprintf(tr.TestsLatencyFmt, ms)
+			statusCol = uiPalette.StatusSuccessText
+			dotCol = uiPalette.StatusSuccess
+		}
+		if item.ViaTUN {
+			statusText += " · TUN"
+		}
 	case testStatusFail:
 		statusCol = uiPalette.StatusDangerText
 		dotCol = uiPalette.StatusDanger
