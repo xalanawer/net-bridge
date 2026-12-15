@@ -22,10 +22,10 @@ const tunnelAddress = "172.29.164.1"
 const tunnelAddressIPv6 = "fd7a:746e:164::1"
 const tunnelResolver = "172.29.164.2"
 
-// 1280 satisfies IPv6's minimum MTU while keeping WebRTC/Discord video RTP
-// packets (<= 1200 bytes) inside a single Hysteria 2 QUIC datagram without
-// double-fragmentation on 1480-MTU ISP paths.
-const tunnelMTU = 1280
+// 1380 satisfies IPv6's minimum MTU (>= 1280) and fits inside 1480-MTU PPPoE
+// ISP paths after Hysteria 2 QUIC encapsulation (~80-90 bytes) without UDP
+// fragmentation, while raising Wintun TCP MSS from 1240 to 1340 bytes (+8%).
+const tunnelMTU = 1380
 const fakeIPv4 = "198.18.0.0/15"
 const fakeIPv6 = "2001:2::/48"
 const generalUDPTag = "vps-udp"
@@ -234,7 +234,7 @@ func (c config) tunnelConfigWithOptions(probePort int, ipv6 bool, antigravityPor
 	}
 	if hasFake {
 		dnsRules = append(dnsRules,
-			fields{"rule_set": []string{ruleSetFake}, "query_type": fakeTypes, "action": "route", "server": "selected", "rewrite_ttl": 1},
+			fields{"rule_set": []string{ruleSetFake}, "query_type": fakeTypes, "action": "route", "server": "selected", "rewrite_ttl": 60},
 			fields{"rule_set": []string{ruleSetFake}, "query_type": suppressedTypes, "action": "predefined", "rcode": "NOERROR"},
 		)
 	}
@@ -264,8 +264,27 @@ func (c config) tunnelConfigWithOptions(probePort int, ipv6 bool, antigravityPor
 		udpRule(fields{"inbound": "local-socks"}),
 		{"inbound": []string{"local-http", "local-socks"}, "action": "route", "outbound": "vps-proxy"},
 		{"ip_cidr": lanBypassCIDRs, "action": "route", "outbound": "direct"},
-		{"port": []int{80, 443, 8080, 8443}, "action": "sniff", "sniffer": []string{"tls", "http", "quic"}, "timeout": "150ms"},
 	}
+	// Fast-path FakeIP-resolved TCP before sniff so proxied TCP dials immediately on SYN
+	// without buffering ClientHello; DoH-bypassed raw-IP TCP falls through to sniff below.
+	if len(antigravityHosts) != 0 {
+		routeRules = append(routeRules, fields{
+			"domain": antigravityHosts, "network": "tcp", "action": "route", "outbound": "vps-proxy",
+		})
+	}
+	if hasProxy {
+		routeRules = append(routeRules, fields{
+			"rule_set": []string{ruleSetProxy}, "network": "tcp", "action": "route", "outbound": "vps-proxy",
+		})
+	}
+	if hasDNS {
+		routeRules = append(routeRules, fields{
+			"rule_set": []string{ruleSetDNS}, "network": "tcp", "port": 443, "action": "route", "outbound": "smart-tcp",
+		})
+	}
+	routeRules = append(routeRules, fields{
+		"port": []int{80, 443, 8080, 8443}, "action": "sniff", "sniffer": []string{"tls", "http", "quic"}, "timeout": "50ms",
+	})
 	if udpOutbound != nil && !c.HTTP3Enabled && hasFake {
 		// Let web clients fall back promptly while keeping other UDP protocols on Hysteria.
 		routeRules = append(routeRules, fields{"rule_set": []string{ruleSetFake}, "network": "udp", "port": 443,
@@ -366,8 +385,10 @@ func (c config) tunnelConfigWithOptions(probePort int, ipv6 bool, antigravityPor
 		"route":     route,
 	}
 	if probePort == 0 && cacheFile != "" {
+		// Keep FakeIP in RAM (store_fakeip=false) to avoid synchronous bbolt fsync
+		// (~12 ms serialized NTFS stall) on every new subdomain resolution.
 		doc["experimental"] = fields{
-			"cache_file": fields{"enabled": true, "path": cacheFile, "store_fakeip": true},
+			"cache_file": fields{"enabled": true, "path": cacheFile, "store_fakeip": false},
 		}
 	}
 	return json.Marshal(doc)

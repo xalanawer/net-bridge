@@ -212,6 +212,10 @@ class ExistingInstallationTest(unittest.TestCase):
         self.assertIn("StandardError=null", dns_unit)
         self.assertIn("LimitNOFILE=4096", dns_unit)
         self.assertIn("https://9.9.9.10/dns-query", dns_unit)
+        self.assertIn("--upstream-mode=parallel", dns_unit)
+        self.assertIn("--http3", dns_unit)
+        self.assertIn("--ipv6-disabled", dns_unit)
+        self.assertIn("--cache-min-ttl=60", dns_unit)
 
     def test_prepare_unit_strips_cap_net_bind_service_for_high_ports(self):
         here = Path(__file__).parent
@@ -333,6 +337,7 @@ class ExistingInstallationTest(unittest.TestCase):
         self.assertEqual(cfg["quic"]["initStreamReceiveWindow"], 16777216)
         self.assertEqual(cfg["quic"]["initConnReceiveWindow"], 33554432)
         self.assertFalse(cfg["quic"]["disablePathMTUDiscovery"])
+        self.assertTrue(cfg["outbounds"][0]["direct"]["fastOpen"])
 
     def test_ufw_avoids_partial_matches(self):
         rules = ["ufw allow 9443/udp", "ufw allow proto udp from any to any port 4433",

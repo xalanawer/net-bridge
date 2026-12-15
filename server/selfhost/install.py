@@ -305,7 +305,7 @@ def make_config(ip, port, local_ips, accounts):
             "maxIncomingStreams": 1024,
             "disablePathMTUDiscovery": False,
         },
-        "outbounds": [{"name": "public-v4", "type": "direct", "direct": {"mode": "4"}}],
+        "outbounds": [{"name": "public-v4", "type": "direct", "direct": {"mode": "4", "fastOpen": True}}],
         "acl": {"rules": [
             {"outbound": "public-v4", "match": f'proto == "tcp" && dst.host == "127.0.0.1" && dst.port == {DNS_PORT}'},
             {"outbound": "reject", "match": "dst.port == 53"},

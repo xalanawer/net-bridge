@@ -234,8 +234,10 @@ func (s *sniRelay) relay(conn net.Conn) {
 	if !ok {
 		return
 	}
+	_ = clientTCP.SetNoDelay(true)
 	_ = clientTCP.SetKeepAlive(true)
 	_ = clientTCP.SetKeepAlivePeriod(30 * time.Second)
+	_ = upstreamTCP.SetNoDelay(true)
 	_ = upstreamTCP.SetKeepAlive(true)
 	_ = upstreamTCP.SetKeepAlivePeriod(30 * time.Second)
 	_ = upstreamTCP.SetWriteDeadline(time.Now().Add(initialWriteTimeout))
@@ -355,6 +357,13 @@ func canRelayTo(address netip.Addr, policy *routes, local map[netip.Addr]bool) b
 	return publicAddress(address) && !local[address] && address != policy.ip4 && address != policy.ip6
 }
 
+var sniCopyBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 32<<10)
+		return &b
+	},
+}
+
 func relayTLS(client, upstream *net.TCPConn) {
 	relayTLSWithIdleTimeout(client, upstream, defaultSNIIdleTimeout)
 }
@@ -418,7 +427,9 @@ func relayTLSWithContext(ctx context.Context, client, upstream *net.TCPConn, idl
 	}
 
 	copyStream := func(dst, src *net.TCPConn) {
-		buf := make([]byte, 32<<10)
+		bp := sniCopyBufPool.Get().(*[]byte)
+		buf := *bp
+		defer sniCopyBufPool.Put(bp)
 		lastBump := time.Now()
 		for {
 			n, readErr := src.Read(buf)

@@ -44,7 +44,7 @@ func selfHostPaths(relay map[string]any) (outbounds, probes []map[string]any) {
 	}
 	return append(outbounds, fields{
 		"type": "urltest", "tag": selfHostOutboundTag, "outbounds": tags,
-		"url": connectivityCheckURL, "interval": "90s", "tolerance": 30,
+		"url": connectivityCheckURL, "interval": "90s", "tolerance": 15,
 		"interrupt_exist_connections": false,
 	}), probes
 }
@@ -113,11 +113,20 @@ func (c config) selfHostedTunnelConfig(probePort int, ipv6 bool, antigravityPort
 		udpRule(fields{"inbound": "local-socks"}),
 		fields{"inbound": []string{"local-http", "local-socks"}, "action": "route", "outbound": selfHostOutboundTag},
 		fields{"ip_cidr": lanBypassCIDRs, "action": "route", "outbound": "direct"},
-		fields{"port": []int{80, 443, 8080, 8443}, "action": "sniff", "sniffer": []string{"tls", "http", "quic"}, "timeout": "150ms"},
+	)
+	if hasSelected {
+		// Fast-path FakeIP-resolved TCP before sniff so proxied TCP starts dialing
+		// immediately on SYN without buffering ClientHello; DoH-bypassed raw-IP
+		// connections and UDP/443 QUIC still fall through to sniff below.
+		routeRules = append(routeRules,
+			fields{"rule_set": []string{ruleSetSelected}, "network": "tcp", "action": "route", "outbound": selfHostOutboundTag})
+	}
+	routeRules = append(routeRules,
+		fields{"port": []int{80, 443, 8080, 8443}, "action": "sniff", "sniffer": []string{"tls", "http", "quic"}, "timeout": "50ms"},
 	)
 	if hasSelected {
 		dnsRules = append(dnsRules,
-			fields{"rule_set": []string{ruleSetSelected}, "query_type": "A", "action": "route", "server": "selected", "rewrite_ttl": 1},
+			fields{"rule_set": []string{ruleSetSelected}, "query_type": "A", "action": "route", "server": "selected", "rewrite_ttl": 60},
 			fields{"rule_set": []string{ruleSetSelected}, "query_type": []string{"AAAA", "HTTPS", "SVCB"}, "action": "predefined", "rcode": "NOERROR"},
 			fields{"rule_set": []string{ruleSetSelected}, "action": "route", "server": selfHostDNSTag},
 		)
@@ -181,8 +190,10 @@ func (c config) selfHostedTunnelConfig(probePort int, ipv6 bool, antigravityPort
 		"route":     routes,
 	}
 	if probePort == 0 && cacheFile != "" {
+		// Keep FakeIP in RAM (store_fakeip=false) to avoid synchronous bbolt fsync
+		// (~12 ms serialized NTFS stall) on every new subdomain resolution.
 		doc["experimental"] = fields{
-			"cache_file": fields{"enabled": true, "path": cacheFile, "store_fakeip": true},
+			"cache_file": fields{"enabled": true, "path": cacheFile, "store_fakeip": false},
 		}
 	}
 	return json.Marshal(doc)

@@ -110,3 +110,75 @@ func TestDefaultSelfHostSetupPortIsNon443(t *testing.T) {
 		t.Fatalf("expected default Self-Hosted UDP port 9443, got %q", d.setup.relayPort)
 	}
 }
+
+func TestSelfHostPerformanceTuningDefaults(t *testing.T) {
+	a := sampleAccess(t)
+	a.Server.Port = 9443
+	c := config{
+		AccessID: "one", Access: &a, HTTPPort: 8080, SOCKSPort: 1080,
+		UDPEnabled:   true,
+		DNSDomains:   "roblox.com\n*.roblox.com",
+		ProxyDomains: "discord.com",
+	}
+	raw, err := c.tunnelConfigWithOptions(0, false, 0, "fakeip-cache.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	// Verify TUN MTU = 1380
+	var tunMTU float64
+	for _, item := range doc["inbounds"].([]any) {
+		in := item.(map[string]any)
+		if in["type"] == "tun" {
+			tunMTU = in["mtu"].(float64)
+		}
+	}
+	if tunMTU != 1380 {
+		t.Fatalf("expected TUN MTU 1380, got %v", tunMTU)
+	}
+	// Verify store_fakeip is false (in-RAM FakeIP avoids bbolt fsync stalls)
+	exp := doc["experimental"].(map[string]any)
+	cf := exp["cache_file"].(map[string]any)
+	if cf["store_fakeip"] != false {
+		t.Fatalf("expected store_fakeip=false, got %v", cf["store_fakeip"])
+	}
+	// Verify rewrite_ttl == 60 on FakeIP A rule
+	dns := doc["dns"].(map[string]any)
+	sawTTL60 := false
+	for _, item := range dns["rules"].([]any) {
+		r := item.(map[string]any)
+		if r["server"] == "selected" && r["rewrite_ttl"] == float64(60) {
+			sawTTL60 = true
+		}
+	}
+	if !sawTTL60 {
+		t.Fatal("expected rewrite_ttl=60 on FakeIP A rule")
+	}
+	// Verify FakeIP TCP fast-path appears before sniff (timeout 50ms)
+	route := doc["route"].(map[string]any)
+	fastIdx, sniffIdx := -1, -1
+	for i, item := range route["rules"].([]any) {
+		r := item.(map[string]any)
+		if r["action"] == "route" && r["outbound"] == selfHostOutboundTag && r["network"] == "tcp" && r["rule_set"] != nil && fastIdx == -1 {
+			fastIdx = i
+		}
+		if r["action"] == "sniff" {
+			sniffIdx = i
+			if r["timeout"] != "50ms" {
+				t.Fatalf("expected sniff timeout 50ms, got %v", r["timeout"])
+			}
+		}
+	}
+	if fastIdx == -1 || sniffIdx == -1 || fastIdx >= sniffIdx {
+		t.Fatalf("expected FakeIP TCP fast-path before sniff, got fastIdx=%d sniffIdx=%d", fastIdx, sniffIdx)
+	}
+	// Verify urltest tolerance == 15
+	outbounds := doc["outbounds"].([]any)
+	group := outbounds[len(outbounds)-1].(map[string]any)
+	if group["tolerance"] != float64(15) {
+		t.Fatalf("expected urltest tolerance 15, got %v", group["tolerance"])
+	}
+}
