@@ -63,7 +63,7 @@ flowchart TD
 
 ## Installation
 
-Prebuilt binaries (`NetBridge-<version>-win-x64-setup.exe`, portable ZIP, Linux server bundles, and `SHA256SUMS.txt`) are published on the [Releases](https://github.com/xalanawer/net-bridge/releases) page. Prebuilt Windows releases (`setup.exe` and `.zip`) **already bundle the official signed `wintun.dll` (`0.14.1`) and `LICENSE-wintun.txt`**, fetched and SHA-256-verified at release build time so end users do not need access to `wintun.net`. You can also [build from source](BUILD.md).
+Prebuilt Windows binaries (`NetBridge-<version>-win-x64-setup.exe`, portable ZIP `NetBridge-<version>-win-x64.zip`, `sbom.cdx.json`, and `SHA256SUMS.txt`) are published on the [Releases](https://github.com/xalanawer/net-bridge/releases) page. Prebuilt Windows releases (`setup.exe` and `.zip`) **already bundle the official signed `wintun.dll` (`0.14.1`) and `LICENSE-wintun.txt`**, fetched and SHA-256-verified at release build time so end users do not need access to `wintun.net`. You can also [build from source](BUILD.md).
 
 ### Portable ZIP (Windows)
 1. Download `NetBridge-<version>-win-x64.zip` and `SHA256SUMS.txt` from Releases.
@@ -146,7 +146,7 @@ NetBridge contains **no telemetry, analytics, or crash-reporting SDKs**. Externa
 - Downloading pinned runtime components (`github.com`, `www.wintun.net`) on user action.
 - Connecting to the user's own configured VPS (SSH during setup/publish, Hysteria 2 / NaïveProxy / DoH during sessions).
 - Optional manual connectivity checks (`gstatic.com/generate_204`, `example.com`, `example.net`, and `www.youtube.com/generate_204` or `chatgpt.com` when the user clicks **Run check**).
-- Server-side upstream DNS queries (`1.1.1.1` Cloudflare and `dns10.quad9.net` Quad9 over DoH).
+- Server-side upstream DNS queries (parallel HTTP/3 DoH to `1.1.1.1` Cloudflare and `9.9.9.10` Quad9 unfiltered, with `dns10.quad9.net` as fallback).
 
 Both client (`sing-box` log level `error`) and server unit templates (`HYSTERIA_LOG_LEVEL=error`, `HYSTERIA_DISABLE_UPDATE_CHECK=1`, Caddy HTTP access/error log exclusion) minimize logging of visited domains and client IPs. Read the complete, code-verified privacy disclosure in [PRIVACY.md](PRIVACY.md).
 

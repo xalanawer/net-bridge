@@ -8,10 +8,10 @@ The application update check uses Git HTTPS from the Windows desktop. While a tu
 
 1. **Domains outside both lists:** Resolved via the Windows physical network adapter's standard DNS (`network-dns`, `type: local`) and sent **directly** (`final: "direct"`).
 2. **Proxy list (`proxyDomains`):** Takes highest priority if a domain appears in both lists.
-   - **Full VPS mode:** Assigned a local FakeIP (`198.18.0.0/15`, plus `2001:2::/48` when IPv6 is available). TCP goes over NaïveProxy (`vps-proxy`); UDP goes over Hysteria 2 (`vps-udp`) when enabled or is rejected if UDP is disabled. Non-`A`/`AAAA` DNS queries go to your encrypted VPS DoH server (`smart`) rather than ISP DNS.
-   - **Self-Hosted mode:** Assigned an IPv4 FakeIP (`198.18.0.0/15`), with `AAAA`/`HTTPS`/`SVCB` suppressed (`NOERROR`), and routed (TCP + optional UDP) through Hysteria 2 (`self-hosted`).
+   - **Full VPS mode:** Assigned an in-RAM local FakeIP (`198.18.0.0/15`, plus `2001:2::/48` when IPv6 is available, `rewrite_ttl: 60`, `store_fakeip: false`). FakeIP-resolved TCP fast-paths directly over NaïveProxy (`vps-proxy`) before `sniff` (`50ms`); UDP goes over Hysteria 2 (`vps-udp`) when enabled or is rejected if UDP is disabled. Non-`A`/`AAAA` DNS queries go to your encrypted VPS DoH server (`smart`) rather than ISP DNS.
+   - **Self-Hosted mode:** Assigned an in-RAM IPv4 FakeIP (`198.18.0.0/15`, `rewrite_ttl: 60`, `store_fakeip: false`), with `AAAA`/`HTTPS`/`SVCB` suppressed (`NOERROR`). FakeIP-resolved TCP fast-paths directly through Hysteria 2 (`self-hosted`) before `sniff` (`50ms`), and optional UDP routes through `self-hosted` as well.
 3. **DNS & SNI list (`dnsDomains`):**
-   - **Full VPS mode:** Resolved through your encrypted VPS DoH server (`smart`) and connected through the VPS SNI relay (`smart-tcp` when UDP is enabled, direct to the rewritten SNI IP otherwise).
+   - **Full VPS mode:** Assigned a local FakeIP (`rewrite_ttl: 60`), with `TCP/443` routed via `smart-tcp` (resolving through your encrypted VPS DoH server `smart` and connecting to the VPS SNI relay IP). Non-443 TCP falls through to `direct`; UDP routes through `vps-udp` when enabled or is rejected when UDP is disabled.
    - **Self-Hosted mode:** Combined with `proxyDomains` and routed through the Self-Hosted Hysteria 2 relay.
 4. **Telegram IP ranges (`telegram_networks.txt`):** Automatically active whenever a Telegram apex domain (`telegram.org`, `t.me`, `telegram.me`, `telegram.dog`) is matched in `proxyDomains` or `dnsDomains`.
    - **Full VPS mode:** Both IPv4 and IPv6 Telegram DC CIDRs route via NaïveProxy / Hysteria 2.
@@ -23,16 +23,17 @@ The application update check uses Git HTTPS from the Windows desktop. While a tu
 
 - One domain per line in the **Routing** tab (or in `dnsDomains`/`proxyDomains` in JSON).
 - Lines starting with `#` are treated as service group headings (for example, `# ChatGPT`).
-- Both `example.com` and `*.example.com` match the domain and its subdomains in the Windows TUN configuration (`domain_suffix`).
-- When publishing `dnsDomains` to a Full VPS SmartDNS server via `UpdateNetBridgeDomains.bat`:
-  - `example.com` adds an **exact** match on the server (unless already covered by a suffix).
-  - `*.example.com` adds a **suffix** match on the server (automatically deduplicating covered exact entries).
+- In **Self-Hosted** mode and in `proxyDomains`, both `example.com` and `*.example.com` match the domain and its subdomains (`domain_suffix`).
+- In **Full VPS** mode for `dnsDomains` (and when publishing `dnsDomains` to a Full VPS SmartDNS server via `UpdateNetBridgeDomains.bat`):
+  - `example.com` adds an **exact** match (`domain`, unless already covered by a suffix).
+  - `*.example.com` adds a **suffix** match (`domain_suffix`, automatically deduplicating covered exact entries).
   - Existing server `exclude` entries are preserved.
 
 ## Default Presets
 
-- `DNS & SNI` default preset: [server/smartdns/routes.example.json](../server/smartdns/routes.example.json) (AI services, developer tools, auth endpoints).
-- `Proxy` default preset: [proxy_domains.txt](../proxy_domains.txt) (YouTube and Telegram — zero overlap with the default DNS preset).
+- `DNS & SNI` default preset: [server/smartdns/routes.example.json](../server/smartdns/routes.example.json) (348 entries across AI services — ChatGPT & Codex, Claude & Claude Code, Gemini & Antigravity, Grok, Cursor, GitHub Copilot — plus Microsoft, Spotify, DeepL, ElevenLabs, Patreon, Instagram, Supercell, and shared/auth helper domains).
+- `Proxy` default preset: [proxy_domains.txt](../proxy_domains.txt) (24 entries for YouTube and Telegram — zero overlap with the default DNS preset). When creating or sharing a **Self-Hosted** access key, NetBridge also automatically adds the 10 default Discord domains (`discord.com`, `discord.gg`, etc., defined in `access_key.go`) if not already present.
+- UI service grouping catalog: [domain_services.txt](../domain_services.txt); Telegram DC CIDRs: [telegram_networks.txt](../telegram_networks.txt).
 - Sources and rationale for default presets: [server/DOMAIN-SOURCES.md](../server/DOMAIN-SOURCES.md).
 
 ## Publishing Rules in Full VPS Mode (`publish_windows.go` & `UpdateNetBridgeDomains.bat`)

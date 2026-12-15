@@ -2,7 +2,7 @@
 
 ## Для пользователя
 
-1. Установите версию 0.2.6 или новее в локальную папку для текущего пользователя. Для общей установки в Program Files используйте установщик.
+1. Установите релиз NetBridge (`0.1.0` или новее) в локальную папку для текущего пользователя. Для общей установки в Program Files используйте установщик.
 2. **Для публичного репозитория Git не требуется** — клиент проверяет и скачивает подписанный пакет напрямую по встроенному HTTPS (`raw.githubusercontent.com`).
    **Для приватного репозитория** установите [Git for Windows](https://gitforwindows.org/) с Git Credential Manager в стандартную папку и один раз войдите в GitHub командой `git credential-manager github login --browser`. У аккаунта должно быть право чтения репозитория. [Справка GitHub](https://docs.github.com/en/get-started/git-basics/caching-your-github-credentials-in-git).
 3. Запустите NetBridge без прав администратора. На первом экране или в **Настройках** нажмите **Обновить приложение**. Go на компьютере пользователя не требуется.
@@ -34,12 +34,12 @@ git ls-remote https://github.com/xalanawer/net-bridge.git refs/heads/windows-upd
 
 Изменения в `main` сами по себе не выпускают обновление. Для следующей версии повысьте номер, проверьте CI, соберите чистый коммит, сверьте контрольные суммы и проверьте ZIP. Для подписи требуется исходная учётная запись Windows с доступом к `%LOCALAPPDATA%\NetBridgeReleaseSigning\windows-ed25519.dpapi`. В репозитории хранится только открытый ключ `update_key.pub`. Защитите профиль Windows и его резервную копию. Копии файла DPAPI самой по себе может быть недостаточно для восстановления на другом компьютере. При утрате ключа потребуется доверенная ручная переустановка с новым открытым ключом.
 
-Пример подготовки следующего пакета на машине подписи для версии 0.2.9 из корня проверенного дерева:
+Пример подготовки следующего пакета на машине подписи для версии `0.1.1` из корня проверенного дерева:
 
 ```powershell
-$version = '0.2.9'
+$version = '0.1.1'
 $package = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
-./scripts/build.ps1 -Version $version -BuildServer -BuildInstaller
+./scripts/build.ps1 -Version $version -BuildInstaller
 go run ./scripts/signupdate.go -version $version -zip "dist/NetBridge-$version-win-x64.zip" -out $package
 ```
 

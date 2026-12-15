@@ -32,7 +32,7 @@ This document accurately describes what data NetBridge handles, every network de
 1. **Self-Hosted installer (`install.py`, during install/reinstall only):**
    - Downloads pinned `hysteria-linux-amd64` (`github.com/apernet/hysteria`) and `dnsproxy-linux-amd64` (`github.com/AdguardTeam/dnsproxy`).
 2. **Upstream DNS providers (`dnsproxy` on VPS):**
-   - Self-Hosted resolves selected domains via **Cloudflare DoH (`https://1.1.1.1/dns-query`)** with **Quad9 DoH (`https://dns10.quad9.net/dns-query`)** as fallback. Both providers can receive bootstrap lookups. The resolvers see the VPS public address. Existing installations retain their previous resolver settings until the service is updated.
+   - Both Self-Hosted (`netbridge-selfhost-dns.service`, with `--ipv6-disabled`) and Full VPS (`netbridge-dns-cache.service`) resolve selected domains via parallel HTTP/3 DoH (`--upstream-mode=parallel --http3`) to **Cloudflare (`https://1.1.1.1/dns-query`)** and **Quad9 unfiltered (`https://9.9.9.10/dns-query`)**, with **Quad9 (`https://dns10.quad9.net/dns-query`)** as fallback. Both providers can receive bootstrap lookups. The resolvers see the VPS public address. Existing installations retain their previous resolver settings until the service is updated.
 3. **Certificate renewal (Full VPS mode only):**
    - Caddy contacts Let's Encrypt ACME servers periodically to renew the TLS certificate for your DoH hostname.
 
@@ -40,7 +40,7 @@ This document accurately describes what data NetBridge handles, every network de
 
 ### Windows Client
 - **Runtime `sing-box` logs:** Configured at `"level": "error"` and streamed in memory via an internal ring tail (`runtimeLogTail`, max 64 KiB) rather than writing log files to disk. Normal visited domain history is **not** written to disk.
-- **FakeIP persistence cache (`%ProgramData%\NetBridge\state\fakeip-cache.db`):** While TUN mode runs (`store_fakeip: true`), `sing-box` persists FakeIP domain-to-synthetic-IP mappings in a bbolt database inside the Administrator-only `%ProgramData%\NetBridge\state` directory so connections survive adapter restarts. This file is removed during `--uninstall-cleanup`.
+- **FakeIP & cache file (`%ProgramData%\NetBridge\state\fakeip-cache.db`):** FakeIP domain-to-synthetic-IP mappings are kept **in RAM only** (`store_fakeip: false`) and are not written to disk. `%ProgramData%\NetBridge\state\fakeip-cache.db` lives inside the Administrator-only `%ProgramData%\NetBridge\state` directory for non-FakeIP `sing-box` cache state and is removed during `--uninstall-cleanup`.
 - **In-memory Activity Log:** The GUI's Activity tab keeps up to 250 high-level lifecycle messages (connect/disconnect/errors/check results) in RAM only; it is cleared when the app closes and does not record visited URLs.
 - **Credentials & Profile:**
   - Encrypted credentials (`*.dpapi`) are stored under `%LOCALAPPDATA%\NetBridge\` using per-user Windows DPAPI (`CryptProtectData` with application-specific entropy for keys, with transparent read fallback for legacy profiles).

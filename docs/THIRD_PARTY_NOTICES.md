@@ -9,7 +9,7 @@ Complete corresponding source code for every NetBridge release (including build 
 - **Canonical Repository:** https://github.com/xalanawer/net-bridge
 - **Tagged Releases:** https://github.com/xalanawer/net-bridge/releases
 
-NetBridge integrates Go libraries statically at build time and orchestrates external runtime/server executables that are **not bundled** in NetBridge release archives or installers. Each component remains subject to its own license terms below.
+NetBridge integrates Go libraries statically at build time, bundles the unmodified official signed `wintun.dll` (`0.14.1`) in prebuilt Windows release packages at build/CI time (never in Git), and orchestrates external runtime/server executables (`sing-box.exe`, `libcronet.dll`, and Linux VPS binaries) that are **not bundled** in NetBridge release archives or installers. Each component remains subject to its own license terms below.
 
 ---
 

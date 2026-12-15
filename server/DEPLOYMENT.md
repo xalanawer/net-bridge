@@ -45,7 +45,7 @@ Hysteria разрешает UDP к доменам профиля и опубли
 | `netbridge-ingress` | `203.0.113.10:443/TCP` | HAProxy 2.8. Проверяет CIDR клиента и направляет TLS по SNI |
 | `netbridge-caddy` | `203.0.113.10:80/TCP` и `127.0.0.1:18444/TCP` | Caddy 2.11.9. HTTP-01 для ACME и TLS-фронтенд DoH + forward_proxy |
 | `netbridge-smartdns` | `127.0.0.1:18053/TCP` и `127.0.0.1:18443/TCP` | RFC 8484 и TLS passthrough. Одна таблица правил для DNS и SNI |
-| `netbridge-dns-cache` | `127.0.0.1:18054/TCP+UDP` | AdGuard dnsproxy 0.87.1. Кэш TTL, upstream Cloudflare и нефильтрующий Quad9 по DoH (без логирования запросов) |
+| `netbridge-dns-cache` | `127.0.0.1:18054/TCP+UDP` | AdGuard `dnsproxy` 0.87.1. Кэш (`--cache-min-ttl=60 --cache-optimistic`), параллельный DoH/HTTP3 на Cloudflare (`1.1.1.1`) и нефильтрующий Quad9 (`9.9.9.10`, fallback `dns10.quad9.net`), без логирования запросов |
 
 HAProxy отправляет `dns.example.com` в Caddy. Остальной допустимый TLS направляется в SNI-релей. Релей сверяет имя, резолвит его через отдельный кэш с настоящими ответами, исключает внутренние, специальные и собственные IP, затем передаёт исходный TLS до цели по TCP/443. Неизвестные имена отклоняются. Обычные сайты получают исходные DNS-ответы и подключаются напрямую. Публичный DNS на UDP/53 отключён. UDP/443 используется отдельной службой Hysteria.
 

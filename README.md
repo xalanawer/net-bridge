@@ -63,7 +63,7 @@ flowchart TD
 
 ## Установка
 
-Готовые сборки (`NetBridge-<version>-win-x64-setup.exe`, портативный ZIP, серверные архивы и `SHA256SUMS.txt`) публикуются во вкладке [Releases](https://github.com/xalanawer/net-bridge/releases). В готовые релизные сборки для Windows (`setup.exe` и `.zip`) **уже включён официальный подписанный `wintun.dll` (`0.14.1`) и его лицензия `LICENSE-wintun.txt`** — скачивать их отдельно с `wintun.net` не требуется. При желании приложение также можно [собрать локально из исходного кода](docs/BUILD.md).
+Готовые сборки для Windows (`NetBridge-<version>-win-x64-setup.exe`, портативный ZIP `NetBridge-<version>-win-x64.zip`, `sbom.cdx.json` и `SHA256SUMS.txt`) публикуются во вкладке [Releases](https://github.com/xalanawer/net-bridge/releases). В готовые релизные сборки для Windows (`setup.exe` и `.zip`) **уже включён официальный подписанный `wintun.dll` (`0.14.1`) и его лицензия `LICENSE-wintun.txt`** — скачивать их отдельно с `wintun.net` не требуется. При желании приложение также можно [собрать локально из исходного кода](docs/BUILD.md).
 
 ### Портативный ZIP-архив (Windows)
 1. Скачайте `NetBridge-<version>-win-x64.zip` и `SHA256SUMS.txt` из раздела Releases.
