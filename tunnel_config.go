@@ -438,12 +438,12 @@ func hysteriaOutbound(profile *hysteriaProfile, tag string) (map[string]any, err
 	if err != nil {
 		return nil, err
 	}
-	// Enable Hysteria 2 Brutal congestion control with balanced defaults so
-	// real-time UDP uploads (e.g. Discord screen sharing) do not collapse under
-	// moderate international packet loss where standard QUIC BBR backs off.
+	// Enable Hysteria 2 Brutal congestion control with generous ceilings so
+	// fast broadband links aren't artificially capped while real-time UDP
+	// uploads (e.g. Discord screen sharing) resist moderate packet loss.
 	return map[string]any{"type": "hysteria2", "tag": tag, "server": server.String(),
 		"server_port": profile.Port, "network": "udp", "password": profile.Password,
-		"up_mbps": 50, "down_mbps": 150,
+		"up_mbps": 100, "down_mbps": 300,
 		"tls": map[string]any{"enabled": true, "server_name": profile.ServerName, "certificate": cleanPEM}}, nil
 }
 

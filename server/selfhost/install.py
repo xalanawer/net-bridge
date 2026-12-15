@@ -30,10 +30,31 @@ SYSTEMD = Path("/etc/systemd/system")
 LOCK_PATH = Path("/run/netbridge-selfhost.lock")
 SYSCTL_CONF = Path("/etc/sysctl.d/99-netbridge-udp.conf")
 SYSCTL_MARKER = "# Managed by NetBridge Self-Hosted"
+JOURNALD_CONF = Path("/etc/systemd/journald.conf.d/99-netbridge-limit.conf")
+JOURNALD_CONTENT = f"{SYSCTL_MARKER}\n[Journal]\nSystemMaxUse=200M\nMaxRetentionSec=14day\n"
 JSON_BEGIN = "__NETBRIDGE_JSON_BEGIN__"
 JSON_END = "__NETBRIDGE_JSON_END__"
 MIN_SYSTEMD_VERSION = 247
-UDP_BUFFER_BYTES = 7500000
+UDP_BUFFER_BYTES = 16777216
+LEGACY_UDP_BUFFER_BYTES = 7500000
+UDP_DEFAULT_BYTES = 1048576
+NETDEV_BACKLOG = 4096
+SYSCTL_MIN_INT_TARGETS = (
+    ("net.core.rmem_max", UDP_BUFFER_BYTES),
+    ("net.core.wmem_max", UDP_BUFFER_BYTES),
+    ("net.core.rmem_default", UDP_DEFAULT_BYTES),
+    ("net.core.wmem_default", UDP_DEFAULT_BYTES),
+    ("net.core.netdev_max_backlog", NETDEV_BACKLOG),
+)
+SYSCTL_FIXED_TARGETS = (
+    ("net.core.default_qdisc", "fq"),
+    ("net.ipv4.tcp_congestion_control", "bbr"),
+    ("net.ipv4.tcp_mtu_probing", "1"),
+    ("net.ipv4.tcp_slow_start_after_idle", "0"),
+    ("net.ipv4.tcp_fastopen", "3"),
+    ("net.ipv4.tcp_rmem", "4096 131072 16777216"),
+    ("net.ipv4.tcp_wmem", "4096 65536 16777216"),
+)
 SERVICE = "netbridge-selfhost.service"
 DNS_SERVICE = "netbridge-selfhost-dns.service"
 DNS_PORT = 28054
@@ -275,6 +296,15 @@ def make_config(ip, port, local_ips, accounts):
         },
         "resolver": {"type": "udp", "udp": {"addr": f"127.0.0.1:{DNS_PORT}", "timeout": "5s"}},
         "udpIdleTimeout": "60s",
+        "quic": {
+            "initStreamReceiveWindow": 16777216,
+            "maxStreamReceiveWindow": 16777216,
+            "initConnReceiveWindow": 33554432,
+            "maxConnReceiveWindow": 33554432,
+            "maxIdleTimeout": "30s",
+            "maxIncomingStreams": 1024,
+            "disablePathMTUDiscovery": False,
+        },
         "outbounds": [{"name": "public-v4", "type": "direct", "direct": {"mode": "4"}}],
         "acl": {"rules": [
             {"outbound": "public-v4", "match": f'proto == "tcp" && dst.host == "127.0.0.1" && dst.port == {DNS_PORT}'},
@@ -530,6 +560,7 @@ def reinstall(request):
                   if command("systemctl", "is-active", "--quiet", name, check=False).returncode == 0]
         changed = []
         added_sysctl = {}
+        added_journald = False
         try:
             command("systemctl", "stop", SERVICE, DNS_SERVICE)
             for path, (src, mode) in proposed.items():
@@ -537,6 +568,7 @@ def reinstall(request):
                 changed.append(path)
             apply_selinux_context((BIN / "hysteria", BIN / "dnsproxy"))
             added_sysctl = configure_udp_buffers()
+            added_journald = configure_journald_limits()
             command("systemctl", "daemon-reload")
             command("systemctl", "start", SERVICE)
             return installed_profile(ip, port)
@@ -544,6 +576,8 @@ def reinstall(request):
             try:
                 if added_sysctl:
                     rollback_udp_buffers(added_sysctl)
+                if added_journald:
+                    remove_managed_journald()
                 command("systemctl", "stop", SERVICE, DNS_SERVICE)
                 for path in reversed(changed):
                     src, mode = backup[path]
@@ -743,21 +777,90 @@ def remove_firewalld_port(port, scopes, *, zone="", check=True, offline=False):
             command("firewall-cmd", *options, f"--remove-port={port}/udp", check=check)
 
 
+def _proc_sysctl_path(key):
+    return Path("/proc/sys") / Path(*key.split("."))
+
+
+def _read_proc_sysctl(key):
+    try:
+        return " ".join(_proc_sysctl_path(key).read_text().strip().split())
+    except OSError:
+        return None
+
+
+def _default_route_interface():
+    try:
+        res = command("ip", "route", "get", "1.1.1.1", check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if res.returncode != 0:
+        return ""
+    tokens = res.stdout.split()
+    for i, token in enumerate(tokens):
+        if token == "dev" and i + 1 < len(tokens):
+            return tokens[i + 1]
+    return ""
+
+
 def configure_udp_buffers():
     if not SYSCTL_CONF.parent.is_dir() or SYSCTL_CONF.exists() or SYSCTL_CONF.is_symlink():
         return {}
     previous = {}
-    for param in ("rmem_max", "wmem_max"):
-        proc_path = Path("/proc/sys/net/core") / param
+    desired = {}
+    for key, target in SYSCTL_MIN_INT_TARGETS:
+        raw = _read_proc_sysctl(key)
+        if raw is None:
+            continue
         try:
-            size = int(proc_path.read_text().strip())
-        except (OSError, ValueError):
-            return {}
-        if size < UDP_BUFFER_BYTES:
-            previous[param] = size
-    if not previous:
+            size = int(raw)
+        except ValueError:
+            continue
+        if size < target:
+            previous[key] = str(size)
+            desired[key] = str(target)
+
+    # Enable BBR + fq pacing when supported by the kernel.
+    if find_tool("modprobe"):
+        for mod in ("tcp_bbr", "sch_fq"):
+            try:
+                command("modprobe", mod, check=False)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+    avail_cc = _read_proc_sysctl("net.ipv4.tcp_available_congestion_control") or ""
+    if "bbr" in avail_cc.split():
+        for key, target in (("net.core.default_qdisc", "fq"), ("net.ipv4.tcp_congestion_control", "bbr")):
+            cur = _read_proc_sysctl(key)
+            if cur is not None and cur != target:
+                previous[key] = cur
+                desired[key] = target
+
+    for key, target in (
+        ("net.ipv4.tcp_mtu_probing", "1"),
+        ("net.ipv4.tcp_slow_start_after_idle", "0"),
+        ("net.ipv4.tcp_fastopen", "3"),
+    ):
+        cur = _read_proc_sysctl(key)
+        if cur is not None and cur != target:
+            previous[key] = cur
+            desired[key] = target
+
+    for key, target in (
+        ("net.ipv4.tcp_rmem", "4096 131072 16777216"),
+        ("net.ipv4.tcp_wmem", "4096 65536 16777216"),
+    ):
+        cur = _read_proc_sysctl(key)
+        if cur is not None:
+            parts = cur.split()
+            try:
+                if len(parts) == 3 and int(parts[2]) < UDP_BUFFER_BYTES:
+                    previous[key] = cur
+                    desired[key] = target
+            except ValueError:
+                pass
+
+    if not desired:
         return {}
-    content = f"{SYSCTL_MARKER}\n" + "".join(f"net.core.{name} = {UDP_BUFFER_BYTES}\n" for name in previous)
+    content = f"{SYSCTL_MARKER}\n" + "".join(f"{key} = {value}\n" for key, value in desired.items())
     try:
         replace_file(SYSCTL_CONF, content.encode(), 0o644)
     except OSError:
@@ -767,18 +870,31 @@ def configure_udp_buffers():
     except (OSError, RuntimeError, subprocess.TimeoutExpired):
         rollback_udp_buffers(previous)
         return {}
+    if desired.get("net.core.default_qdisc") == "fq" and find_tool("tc"):
+        iface = _default_route_interface()
+        if iface:
+            try:
+                command("tc", "qdisc", "replace", "dev", iface, "root", "fq", check=False)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
     return previous
 
 
 def rollback_udp_buffers(previous):
     remove_managed_sysctl()
     for name, value in previous.items():
+        key = name if "." in name else f"net.core.{name}"
         try:
-            current = int((Path("/proc/sys/net/core") / name).read_text().strip())
-            if current == UDP_BUFFER_BYTES:
-                command("sysctl", "-w", f"net.core.{name}={value}", check=False)
-        except (OSError, ValueError, subprocess.TimeoutExpired):
+            command("sysctl", "-w", f"{key}={value}", check=False)
+        except (OSError, subprocess.TimeoutExpired):
             pass
+
+
+def _owned_sysctl_lines():
+    owned = {f"{key} = {target}" for key, target in SYSCTL_MIN_INT_TARGETS}
+    owned.update(f"{key} = {target}" for key, target in SYSCTL_FIXED_TARGETS)
+    owned.update(f"net.core.{name} = {LEGACY_UDP_BUFFER_BYTES}" for name in ("rmem_max", "wmem_max"))
+    return owned
 
 
 def remove_managed_sysctl():
@@ -786,9 +902,41 @@ def remove_managed_sysctl():
         return
     try:
         lines = SYSCTL_CONF.read_text(encoding="utf-8").splitlines()
-        owned = {f"net.core.{name} = {UDP_BUFFER_BYTES}" for name in ("rmem_max", "wmem_max")}
+        owned = _owned_sysctl_lines()
         if len(lines) > 1 and lines[0] == SYSCTL_MARKER and set(lines[1:]) <= owned:
             SYSCTL_CONF.unlink(missing_ok=True)
+    except (OSError, UnicodeError):
+        pass
+
+
+def configure_journald_limits():
+    if JOURNALD_CONF.exists() or JOURNALD_CONF.is_symlink():
+        return False
+    parent = JOURNALD_CONF.parent
+    if not parent.parent.is_dir():
+        return False
+    try:
+        parent.mkdir(mode=0o755, exist_ok=True)
+        replace_file(JOURNALD_CONF, JOURNALD_CONTENT.encode("utf-8"), 0o644)
+    except OSError:
+        return False
+    try:
+        command("systemctl", "restart", "systemd-journald", check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return True
+
+
+def remove_managed_journald():
+    if not JOURNALD_CONF.is_file() or JOURNALD_CONF.is_symlink():
+        return
+    try:
+        if JOURNALD_CONF.read_text(encoding="utf-8") == JOURNALD_CONTENT:
+            JOURNALD_CONF.unlink(missing_ok=True)
+            try:
+                command("systemctl", "restart", "systemd-journald", check=False)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
     except (OSError, UnicodeError):
         pass
 
@@ -864,6 +1012,7 @@ def remove_selfhost(request):
         path.unlink(missing_ok=True)
     remove_selinux_context()
     remove_managed_sysctl()
+    remove_managed_journald()
     command("systemctl", "daemon-reload")
     marker.unlink(missing_ok=True)
     for folder in (ROOT, BIN):
@@ -934,6 +1083,7 @@ def install(request):
         added_ufw_spec = None
         added_firewalld = []
         added_sysctl = {}
+        added_journald = False
         touched_systemd = False
 
         def place(path, data, mode):
@@ -972,6 +1122,7 @@ def install(request):
                         marker_data["zone"] = firewalld_zone
                     place(ROOT / "firewalld-port", json.dumps(marker_data).encode(), 0o600)
             added_sysctl = configure_udp_buffers()
+            added_journald = configure_journald_limits()
             touched_systemd = True
             command("systemctl", "daemon-reload")
             command("systemctl", "enable", "--now", SERVICE)
@@ -993,6 +1144,11 @@ def install(request):
             if added_sysctl:
                 try:
                     rollback_udp_buffers(added_sysctl)
+                except Exception:
+                    pass
+            if added_journald:
+                try:
+                    remove_managed_journald()
                 except Exception:
                     pass
             for path in reversed(created):

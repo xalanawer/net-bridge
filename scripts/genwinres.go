@@ -41,7 +41,7 @@ type resItem struct {
 func main() {
 	icoPath := flag.String("ico", "ui/utils/icon.ico", "path to .ico file")
 	manifestPath := flag.String("manifest", "scripts/NetBridge.manifest", "path to Windows XML manifest")
-	versionStr := flag.String("version", "0.2.6", "application version (e.g. 0.2.6 or 1.2.3.4)")
+	versionStr := flag.String("version", "0.2.7", "application version (e.g. 0.2.7 or 1.2.3.4)")
 	outPath := flag.String("out", "netbridge_windows_amd64.syso", "output .syso path")
 	flag.Parse()
 

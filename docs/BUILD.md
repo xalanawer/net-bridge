@@ -16,15 +16,15 @@ The binaries, Portable ZIP, Linux `.tar.gz` bundles, and SBOM use pinned Go modu
 ```powershell
 powershell.exe -NoProfile -File .\scripts\build.ps1 `
     -Configuration Release `
-    -Version 0.2.6 `
+    -Version 0.2.7 `
     -BuildServer
 ```
 
 Outputs in `dist/`:
 - `NetBridge.exe` — Windows x64 GUI binary with embedded icon, `VS_VERSION_INFO`, `NetBridge.manifest` (`asInvoker`, PerMonitorV2 DPI, Windows 10/11), and `--version` metadata.
-- `NetBridge-0.2.6-win-x64.zip` — Deterministic portable archive containing `NetBridge.exe`, `wintun.dll` (official 0.14.1, SHA-256 verified at build time), `LICENSE-wintun.txt`, `UpdateNetBridgeDomains.bat`, `client.example.json`, `LICENSE` (GPL-3.0-or-later), `THIRD_PARTY_NOTICES.md`, and `licenses/anyui/{LICENSE,NOTICE}`. (Pass `-SkipWintun` for a pure source portable build without Wintun.)
-- `netbridge-smartdns-0.2.6-linux-amd64.tar.gz` — Deterministic Linux x86-64 SmartDNS/SNI bundle containing `netbridge-smartdns`, `LICENSE`, and `THIRD_PARTY_NOTICES.md`.
-- `netbridge-hysteria-dns-0.2.6-linux-amd64.tar.gz` — Deterministic Linux x86-64 Hysteria DNS bundle containing `netbridge-hysteria-dns`, `LICENSE`, and `THIRD_PARTY_NOTICES.md`.
+- `NetBridge-0.2.7-win-x64.zip` — Deterministic portable archive containing `NetBridge.exe`, `wintun.dll` (official 0.14.1, SHA-256 verified at build time), `LICENSE-wintun.txt`, `UpdateNetBridgeDomains.bat`, `client.example.json`, `LICENSE` (GPL-3.0-or-later), `THIRD_PARTY_NOTICES.md`, and `licenses/anyui/{LICENSE,NOTICE}`. (Pass `-SkipWintun` for a pure source portable build without Wintun.)
+- `netbridge-smartdns-0.2.7-linux-amd64.tar.gz` — Deterministic Linux x86-64 SmartDNS/SNI bundle containing `netbridge-smartdns`, `LICENSE`, and `THIRD_PARTY_NOTICES.md`.
+- `netbridge-hysteria-dns-0.2.7-linux-amd64.tar.gz` — Deterministic Linux x86-64 Hysteria DNS bundle containing `netbridge-hysteria-dns`, `LICENSE`, and `THIRD_PARTY_NOTICES.md`.
 - `sbom.cdx.json` — Deterministic CycloneDX 1.5 inventory with the version and component reference of this build.
 - `SHA256SUMS.txt` — Lowercase SHA-256 checksums for all produced artifacts.
 
@@ -33,7 +33,7 @@ Outputs in `dist/`:
 ```powershell
 powershell.exe -NoProfile -File .\scripts\build.ps1 `
     -Configuration Debug `
-    -Version 0.2.6 `
+    -Version 0.2.7 `
     -OutDir dist\debug
 ```
 
@@ -45,7 +45,7 @@ Windows resources (`netbridge_windows_amd64.syso`) are compiled deterministicall
 
 ```powershell
 go run ./scripts/genwinres.go `
-    -version 0.2.6 `
+    -version 0.2.7 `
     -ico ui/utils/icon.ico `
     -manifest scripts/NetBridge.manifest `
     -out netbridge_windows_amd64.syso
@@ -53,22 +53,22 @@ go run ./scripts/genwinres.go `
 
 ## Building the Windows Installer (Inno Setup)
 
-Run `./scripts/build.ps1 -Version 0.2.6 -BuildServer -BuildInstaller` to include setup in the local checksum manifest. It covers six files including the raw client EXE. CI uploads five distribution files plus a matching manifest. See [UPDATES.md](UPDATES.md) for the separate private signing procedure.
+Run `./scripts/build.ps1 -Version 0.2.7 -BuildServer -BuildInstaller` to include setup in the local checksum manifest. It covers six files including the raw client EXE. CI uploads five distribution files plus a matching manifest. See [UPDATES.md](UPDATES.md) for the separate private signing procedure.
 
 After running a Release build with `scripts/build.ps1`:
 
 ```powershell
 $anyUI = (go list -m -f '{{.Dir}}' github.com/kirpicheff/anyui).Trim()
 & 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' `
-    "/DAppVersion=0.2.6" `
-    "/DAppFileVersion=0.2.6.0" `
+    "/DAppVersion=0.2.7" `
+    "/DAppFileVersion=0.2.7.0" `
     "/DDistDir=..\dist" `
     "/DAnyUIDir=$anyUI" `
     "/DWintunDir=..\dist\wintun" `
     ".\scripts\installer.iss"
 ```
 
-This creates `dist\NetBridge-0.2.6-win-x64-setup.exe`. Both CI and tag Release workflows verify Inno Setup compilation, `--version` output, `SHA256SUMS.txt`, and CycloneDX SBOM + pinned tool digest parity; public tag releases also publish GitHub SLSA Build Provenance attestations for all release artifacts, `sbom.cdx.json`, and `SHA256SUMS.txt`. Official `wintun.dll` (`0.14.1`) and `LICENSE-wintun.txt` are downloaded with SHA-256 verification during build and bundled in the release ZIP/installer; the client downloads `sing-box.exe` (+ `libcronet.dll`) on first connect and verifies their SHA-256 hashes.
+This creates `dist\NetBridge-0.2.7-win-x64-setup.exe`. Both CI and tag Release workflows verify Inno Setup compilation, `--version` output, `SHA256SUMS.txt`, and CycloneDX SBOM + pinned tool digest parity; public tag releases also publish GitHub SLSA Build Provenance attestations for all release artifacts, `sbom.cdx.json`, and `SHA256SUMS.txt`. Official `wintun.dll` (`0.14.1`) and `LICENSE-wintun.txt` are downloaded with SHA-256 verification during build and bundled in the release ZIP/installer; the client downloads `sing-box.exe` (+ `libcronet.dll`) on first connect and verifies their SHA-256 hashes.
 
 The CI and tag workflows scan tracked files for secrets and private artifacts. Set the GitHub Actions secret `NETBRIDGE_PRIVATE_MARKERS` to a newline-separated list of private endpoints or identifiers to check for without adding their values to the repository.
 

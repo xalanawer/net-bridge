@@ -21,7 +21,8 @@ class ExistingInstallationTest(unittest.TestCase):
         base = Path(directory.name)
         self.root, self.bin, self.systemd = (base / name for name in ("config", "bin", "systemd"))
         with_paths = patch.multiple(install, ROOT=self.root, BIN=self.bin, SYSTEMD=self.systemd,
-                                    SYSCTL_CONF=base / "test-sysctl.conf")
+                                    SYSCTL_CONF=base / "test-sysctl.conf",
+                                    JOURNALD_CONF=base / "journald.conf.d" / "99-netbridge-limit.conf")
         with_paths.start()
         self.addCleanup(with_paths.stop)
         self.systemd.mkdir()
@@ -305,9 +306,33 @@ class ExistingInstallationTest(unittest.TestCase):
         install.SYSCTL_CONF.write_text(f"{install.SYSCTL_MARKER}\nnet.core.rmem_max = 9000000\n")
         install.remove_managed_sysctl()
         self.assertTrue(install.SYSCTL_CONF.exists())
-        install.SYSCTL_CONF.write_text(f"{install.SYSCTL_MARKER}\nnet.core.rmem_max = {install.UDP_BUFFER_BYTES}\n")
+        install.SYSCTL_CONF.write_text(
+            f"{install.SYSCTL_MARKER}\nnet.core.rmem_max = {install.UDP_BUFFER_BYTES}\n"
+            f"net.core.rmem_default = {install.UDP_DEFAULT_BYTES}\n"
+            "net.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\n"
+        )
         install.remove_managed_sysctl()
         self.assertFalse(install.SYSCTL_CONF.exists())
+
+    def test_journald_limits_create_and_preserve_operator_edits(self):
+        with patch.object(install, "command") as run:
+            self.assertTrue(install.configure_journald_limits())
+            self.assertTrue(install.JOURNALD_CONF.is_file())
+            self.assertIn("SystemMaxUse=200M", install.JOURNALD_CONF.read_text(encoding="utf-8"))
+            self.assertFalse(install.configure_journald_limits())
+            install.remove_managed_journald()
+            self.assertFalse(install.JOURNALD_CONF.exists())
+            install.JOURNALD_CONF.parent.mkdir(parents=True, exist_ok=True)
+            install.JOURNALD_CONF.write_text("[Journal]\nSystemMaxUse=500M\n", encoding="utf-8")
+            install.remove_managed_journald()
+            self.assertTrue(install.JOURNALD_CONF.exists())
+            self.assertTrue(run.called)
+
+    def test_make_config_includes_high_throughput_quic_windows(self):
+        cfg = install.make_config(self.address, self.port, (), self.accounts)
+        self.assertEqual(cfg["quic"]["initStreamReceiveWindow"], 16777216)
+        self.assertEqual(cfg["quic"]["initConnReceiveWindow"], 33554432)
+        self.assertFalse(cfg["quic"]["disablePathMTUDiscovery"])
 
     def test_ufw_avoids_partial_matches(self):
         rules = ["ufw allow 9443/udp", "ufw allow proto udp from any to any port 4433",

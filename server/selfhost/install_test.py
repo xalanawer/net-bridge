@@ -22,7 +22,8 @@ class SelfHostManagementTest(unittest.TestCase):
         if os.name == "posix":
             self.root.chmod(0o700)
         patch = mock.patch.multiple(install, ROOT=self.root, BIN=self.bin, SYSTEMD=self.units,
-                                    SYSCTL_CONF=base / "test-sysctl.conf")
+                                    SYSCTL_CONF=base / "test-sysctl.conf",
+                                    JOURNALD_CONF=base / "journald.conf.d" / "99-netbridge-limit.conf")
         patch.start()
         self.addCleanup(patch.stop)
         self.accounts = {"owner": "original-owner-password", "friend": "first-guest-password"}
