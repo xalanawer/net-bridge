@@ -22,13 +22,49 @@ Windows 10 / 11 (x64) · Собственный сервер · Открытый
 
 ```mermaid
 flowchart LR
-    PC[Ваш компьютер] --> NB[NetBridge]
-    NB -->|DNS и SNI| D[DoH → Smart DNS]
-    D -->|IP релея| R[SNI-релей на VPS]
-    R --> A[Выбранные HTTPS-сервисы]
-    NB -->|Proxy| P[Прокси на VPS]
-    P --> C[Выбранные сервисы]
-    NB -->|Всё остальное| B[Обычный интернет]
+    subgraph CLIENT["💻 Устройство"]
+        PC["Ваш компьютер"] --> NB["NetBridge"]
+    end
+
+    subgraph DNS_ROUTE["🔎 DNS & SNI"]
+        DNS["DoH<br/>Smart DNS"]
+        DNS -->|"IP релея"| SNI["SNI-релей"]
+    end
+
+    subgraph VPS["☁️ Собственный VPS"]
+        SNI
+        PROXY["Прокси-сервер"]
+    end
+
+    subgraph INTERNET["🌐 Интернет"]
+        SERVICES["Выбранные HTTPS-сервисы"]
+        DIRECT["Остальные сайты<br/>и сервисы"]
+    end
+
+    NB -->|"DNS и SNI"| DNS
+    NB -->|"Proxy"| PROXY
+    SNI --> SERVICES
+    PROXY --> SERVICES
+    NB -->|"Прямое подключение"| DIRECT
+
+    classDef client fill:#dbeafe,stroke:#3b82f6,color:#1e3a8a,stroke-width:2px
+    classDef dns fill:#ccfbf1,stroke:#0d9488,color:#134e4a,stroke-width:1.5px
+    classDef relay fill:#ede9fe,stroke:#8b5cf6,color:#4c1d95,stroke-width:1.5px
+    classDef proxy fill:#ffedd5,stroke:#ea580c,color:#7c2d12,stroke-width:1.5px
+    classDef service fill:#dcfce7,stroke:#16a34a,color:#14532d,stroke-width:1.5px
+    classDef direct fill:#f1f5f9,stroke:#64748b,color:#334155,stroke-width:1.5px
+
+    class PC,NB client
+    class DNS dns
+    class SNI relay
+    class PROXY proxy
+    class SERVICES service
+    class DIRECT direct
+
+    style CLIENT fill:#eff6ff,stroke:#93c5fd,color:#1e3a8a
+    style DNS_ROUTE fill:#f0fdfa,stroke:#5eead4,color:#134e4a
+    style VPS fill:#f5f3ff,stroke:#c4b5fd,color:#4c1d95
+    style INTERNET fill:#f8fafc,stroke:#cbd5e1,color:#334155
 ```
 
 *Схема полной серверной конфигурации. В Self-Hosted доступны отдельный SNI-релей для HTTPS и Hysteria 2 для Proxy.*
