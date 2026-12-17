@@ -21,50 +21,67 @@ Windows 10 / 11 (x64) · Собственный сервер · Открытый
 Вместо того чтобы постоянно включать и выключать VPN, вы можете один раз настроить список нужных сервисов. NetBridge будет автоматически выбирать способ подключения: через защищённый DNS (DoH) и SNI-релей или через прокси. Всё остальное продолжит работать напрямую через вашего интернет-провайдера. В Self-Hosted можно установить отдельный SNI-релей для HTTPS из списка DNS.
 
 ```mermaid
+%%{init: {
+  "theme": "base",
+  "themeVariables": {
+    "background": "#090d16",
+    "primaryColor": "#151d2d",
+    "primaryTextColor": "#e2e8f0",
+    "primaryBorderColor": "#334155",
+    "lineColor": "#64748b",
+    "secondaryColor": "#111827",
+    "tertiaryColor": "#111827",
+    "clusterBkg": "#0e1522",
+    "clusterBorder": "#293548",
+    "edgeLabelBackground": "#090d16",
+    "fontFamily": "Inter, Segoe UI, sans-serif"
+  },
+  "flowchart": {
+    "curve": "basis",
+    "nodeSpacing": 45,
+    "rankSpacing": 65
+  }
+}}%%
+
 flowchart LR
-    subgraph CLIENT["💻 Устройство"]
-        PC["Ваш компьютер"] --> NB["NetBridge"]
-    end
+    PC(["Ваш компьютер"]) --> NB(["NETBRIDGE<br/>Умная маршрутизация"])
 
-    subgraph DNS_ROUTE["🔎 DNS & SNI"]
-        DNS["DoH<br/>Smart DNS"]
-        DNS -->|"IP релея"| SNI["SNI-релей"]
-    end
+    NB -->|"DNS & SNI"| DNS["DoH<br/>Smart DNS"]
+    DNS -->|"IP релея"| SNI["SNI Relay"]
 
-    subgraph VPS["☁️ Собственный VPS"]
-        SNI
-        PROXY["Прокси-сервер"]
-    end
+    NB -->|"Proxy"| PROXY["Proxy Server"]
 
-    subgraph INTERNET["🌐 Интернет"]
-        SERVICES["Выбранные HTTPS-сервисы"]
-        DIRECT["Остальные сайты<br/>и сервисы"]
-    end
-
-    NB -->|"DNS и SNI"| DNS
-    NB -->|"Proxy"| PROXY
-    SNI --> SERVICES
+    SNI --> SERVICES(["Выбранные HTTPS-сервисы"])
     PROXY --> SERVICES
-    NB -->|"Прямое подключение"| DIRECT
 
-    classDef client fill:#dbeafe,stroke:#3b82f6,color:#1e3a8a,stroke-width:2px
-    classDef dns fill:#ccfbf1,stroke:#0d9488,color:#134e4a,stroke-width:1.5px
-    classDef relay fill:#ede9fe,stroke:#8b5cf6,color:#4c1d95,stroke-width:1.5px
-    classDef proxy fill:#ffedd5,stroke:#ea580c,color:#7c2d12,stroke-width:1.5px
-    classDef service fill:#dcfce7,stroke:#16a34a,color:#14532d,stroke-width:1.5px
-    classDef direct fill:#f1f5f9,stroke:#64748b,color:#334155,stroke-width:1.5px
+    NB -->|"Direct"| DIRECT(["Остальной интернет"])
 
-    class PC,NB client
-    class DNS dns
-    class SNI relay
+    subgraph VPS["СОБСТВЕННЫЙ VPS"]
+        direction TB
+        SNI
+        PROXY
+    end
+
+    classDef device fill:#151d2d,stroke:#3b82f6,color:#dbeafe,stroke-width:1.5px
+    classDef core fill:#102b2e,stroke:#2dd4bf,color:#ccfbf1,stroke-width:2.5px
+    classDef dns fill:#102b2e,stroke:#2dd4bf,color:#ccfbf1,stroke-width:1.5px
+    classDef proxy fill:#211b35,stroke:#a78bfa,color:#ede9fe,stroke-width:1.5px
+    classDef service fill:#14271f,stroke:#4ade80,color:#dcfce7,stroke-width:1.5px
+    classDef direct fill:#151c2a,stroke:#64748b,color:#cbd5e1,stroke-width:1.5px
+
+    class PC device
+    class NB core
+    class DNS,SNI dns
     class PROXY proxy
     class SERVICES service
     class DIRECT direct
 
-    style CLIENT fill:#eff6ff,stroke:#93c5fd,color:#1e3a8a
-    style DNS_ROUTE fill:#f0fdfa,stroke:#5eead4,color:#134e4a
-    style VPS fill:#f5f3ff,stroke:#c4b5fd,color:#4c1d95
-    style INTERNET fill:#f8fafc,stroke:#cbd5e1,color:#334155
+    style VPS fill:#0e1522,stroke:#334155,color:#94a3b8,stroke-width:1.5px
+
+    linkStyle 0 stroke:#3b82f6,stroke-width:2px
+    linkStyle 1,2,4 stroke:#2dd4bf,stroke-width:2px
+    linkStyle 3,5 stroke:#a78bfa,stroke-width:2px
+    linkStyle 6 stroke:#64748b,stroke-width:1.5px,stroke-dasharray:5 5
 ```
 
 *Схема полной серверной конфигурации. В Self-Hosted доступны отдельный SNI-релей для HTTPS и Hysteria 2 для Proxy.*
