@@ -444,6 +444,15 @@ func TestSingBoxCheckAcceptsGeneratedConfigs(t *testing.T) {
 			}, MaxUpMbps: 12, MaxDownMbps: 42}
 			return c
 		}(), func(c config) ([]byte, error) { return c.tunnelConfigWithOptions(0, true, 53129, cachePath) }},
+		{"selfhost-split", func() config {
+			c := selfHosted
+			a := *c.Access
+			a.Server.Password = "owner:123456789012345678901234"
+			c.Access = &a
+			c.sniRelay = &a.Server
+			c.HTTP3Enabled = true
+			return c
+		}(), func(c config) ([]byte, error) { return c.tunnelConfigWithOptions(0, true, 53129, cachePath) }},
 		{"selfhost-tun", selfHosted, func(c config) ([]byte, error) { return c.tunnelConfigWithOptions(0, false, 53129, cachePath) }},
 		{"selfhost-probe", selfHosted, func(c config) ([]byte, error) { return c.tunnelConfigWithOptions(19123, false, 0, "") }},
 	}

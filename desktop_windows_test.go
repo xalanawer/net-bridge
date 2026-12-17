@@ -254,7 +254,7 @@ func TestDesktopRedesignKeyboardModalsI18NAndDPI(t *testing.T) {
 	}
 
 	settle()
-	// Keyboard shortcuts Ctrl+2 -> Routing, Ctrl+3 -> Logs, Ctrl+4 -> Settings, Ctrl+1 -> Dashboard
+	// Navigate to Routing with the keyboard.
 	h.InjectKey(anyui.Key('2'), anyui.Modifiers{Ctrl: true})
 	settle()
 	if d.page != pageRouting {
@@ -299,11 +299,11 @@ func TestDesktopRedesignKeyboardModalsI18NAndDPI(t *testing.T) {
 		t.Fatal("revert-routes should restore saved groups and clear dirty flag")
 	}
 
-	// Tests tab via Ctrl+3
+	// The retired shortcut must leave the current page unchanged.
 	h.InjectKey(anyui.Key('3'), anyui.Modifiers{Ctrl: true})
 	settle()
-	if d.page != pageTests {
-		t.Fatalf("Ctrl+3 reached %q, want %q", d.page, pageTests)
+	if d.page != pageRouting {
+		t.Fatalf("Ctrl+3 unexpectedly navigated to %q", d.page)
 	}
 
 	// Settings page via Ctrl+4 + quit confirmation when active
@@ -312,6 +312,18 @@ func TestDesktopRedesignKeyboardModalsI18NAndDPI(t *testing.T) {
 	if d.page != pageSettings {
 		t.Fatalf("Ctrl+4 reached %q, want %q", d.page, pageSettings)
 	}
+	// The active-tunnel toggle must request consent before interrupting traffic.
+	d.state.Phase = "ready"
+	settle()
+	pressID("route-logging")
+	if !d.confirmLoggingOpen || d.preferences.RouteLogging || !d.hasModalOpen() {
+		t.Fatal("logging changed before reconnect confirmation")
+	}
+	pressID("modal-logging-cancel")
+	if d.confirmLoggingOpen || d.preferences.RouteLogging {
+		t.Fatal("cancel changed logging")
+	}
+	d.state.Phase = "idle"
 	d.state.CanStop = true
 	d.requestQuit()
 	if !d.confirmQuitOpen {
@@ -543,24 +555,6 @@ func TestDesktopVisualCaptureAndBenchmark(t *testing.T) {
 		d.dns.groups[0].invalidateCache()
 	}
 
-	d.page = pageTests
-	d.tests.items = defaultServiceTestItems()
-	d.tests.hasRun = true
-	d.tests.running = true
-	d.tests.items[0].Status, d.tests.items[0].Latency = testStatusOK, 64*time.Millisecond
-	d.tests.items[1].Status, d.tests.items[1].Latency = testStatusOK, 82*time.Millisecond
-	d.tests.items[2].Status, d.tests.items[2].Latency = testStatusOK, 95*time.Millisecond
-	d.tests.items[3].Status, d.tests.items[3].Latency = testStatusOK, 118*time.Millisecond
-	d.tests.items[4].Status, d.tests.items[4].ErrCode = testStatusFail, testErrTimeout
-	d.tests.items[5].Status, d.tests.items[5].Latency = testStatusOK, 47*time.Millisecond
-	d.tests.items[6].Status = testStatusRunning
-	d.tests.items[7].Status = testStatusPending
-	d.tests.items[8].Status = testStatusPending
-	d.tests.items[9].Status = testStatusPending
-	d.tests.items[10].Status = testStatusPending
-	snap(hl, "wide_ru_08b_tests")
-	d.tests.running = false
-
 	d.page = pageLogs
 	snap(hl, "wide_ru_09_logs")
 
@@ -636,14 +630,6 @@ func TestDesktopVisualCaptureAndBenchmark(t *testing.T) {
 	snap(hlC, "compact_ru_01_dash_ready")
 	dC.page = pageRouting
 	snap(hlC, "compact_ru_02_routing")
-	dC.page = pageTests
-	dC.tests.items = defaultServiceTestItems()
-	dC.tests.hasRun = true
-	for i := range dC.tests.items {
-		dC.tests.items[i].Status = testStatusOK
-		dC.tests.items[i].Latency = time.Duration(45+i*11) * time.Millisecond
-	}
-	snap(hlC, "compact_ru_02b_tests")
 	dC.page = pageSettings
 	snap(hlC, "compact_ru_03_settings")
 
@@ -681,55 +667,29 @@ func TestDesktopVisualCaptureAndBenchmark(t *testing.T) {
 	cleanHi()
 }
 
-func TestServiceTestRunnerSequentialAndOrder(t *testing.T) {
-	wantOrder := []string{
-		"Gemini", "ChatGPT", "Claude", "Grok", "Patreon",
-		"YouTube", "Spotify", "TikTok", "Copilot", "HuggingFace", "Discord",
-	}
-	var r serviceTestRunner
-	var order []string
-	active := 0
-	maxConcurrent := 0
-	done := make(chan [2]int, 1)
-
-	r.probe = func(ctx context.Context, item serviceTestItem) (time.Duration, int, serviceTestErrCode) {
-		active++
-		if active > maxConcurrent {
-			maxConcurrent = active
+func TestDesktopNavigationPages(t *testing.T) {
+	d := &desktop{}
+	want := []desktopPage{pageDashboard, pageRouting, pageSettings, pageLogs}
+	for _, tc := range []struct {
+		name    string
+		entries []navEntry
+		pages   []desktopPage
+	}{
+		{"sidebar", d.sidebarTopNavEntries(), want[:3]},
+		{"compact", d.navEntries(), want},
+	} {
+		if len(tc.entries) != len(tc.pages) {
+			t.Fatalf("%s: got %d entries, want %d", tc.name, len(tc.entries), len(tc.pages))
 		}
-		order = append(order, item.Name)
-		time.Sleep(2 * time.Millisecond)
-		active--
-		if item.Name == "Patreon" {
-			return 50 * time.Millisecond, 0, testErrTimeout
+		for i, entry := range tc.entries {
+			if entry.page != tc.pages[i] {
+				t.Fatalf("%s[%d]: got %q, want %q", tc.name, i, entry.page, tc.pages[i])
+			}
 		}
-		return 35 * time.Millisecond, 200, testErrNone
 	}
+}
 
-	r.start(context.Background(), nil, func(okCount, total int) {
-		done <- [2]int{okCount, total}
-	})
-
-	select {
-	case res := <-done:
-		if res[0] != 10 || res[1] != 11 {
-			t.Fatalf("got ok=%d total=%d, want 10/11", res[0], res[1])
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("service test runner timed out")
-	}
-
-	if maxConcurrent != 1 {
-		t.Fatalf("expected strictly sequential execution (maxConcurrent=1), got %d", maxConcurrent)
-	}
-	if strings.Join(order, ",") != strings.Join(wantOrder, ",") {
-		t.Fatalf("unexpected service test order:\ngot:  %v\nwant: %v", order, wantOrder)
-	}
-	snap := r.snapshot()
-	if snap.Running || !snap.HasRun || snap.OKCount != 10 || snap.FailCount != 1 {
-		t.Fatalf("unexpected final snapshot: %+v", snap)
-	}
-
+func TestQuickCheckSuccessDoesNotStick(t *testing.T) {
 	// Verify check-success message does not stick as permanent Dashboard callout.
 	d := &desktop{state: dashboard{Phase: "ready", Message: "Системный DNS и HTTPS через TUN работают", MessageKind: msgKindSuccess}}
 	if d.hasConnectionCallout() {

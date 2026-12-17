@@ -20,6 +20,8 @@ import (
 
 //go:embed server/selfhost/install.py server/selfhost/*.service
 var selfHostFiles embed.FS
+var embeddedSNI []byte
+var embeddedSNIHash string
 
 const (
 	installerJSONBegin = "__NETBRIDGE_JSON_BEGIN__"
@@ -32,6 +34,7 @@ type selfHostRequest struct {
 	GuestMaxUpMbps     int
 	GuestMaxDownMbps   int
 	OpenFirewall       bool
+	InstallSNI         bool
 	IP                 string `json:"ip"`
 	SSHPort            int    `json:"sshPort"`
 	RelayPort          int    `json:"relayPort"`
@@ -90,6 +93,7 @@ func selfHostFingerprint(ctx context.Context, request selfHostRequest) (string, 
 }
 
 type selfHostProfiles struct {
+	SNIFailed           bool            `json:"sniFailed,omitempty"`
 	Owner               hysteriaProfile `json:"owner"`
 	Friend              hysteriaProfile `json:"friend"`
 	ManualFirewall      bool            `json:"manualFirewall"`
@@ -268,6 +272,19 @@ func runSelfHostCommand(ctx context.Context, request selfHostRequest, action, ce
 	paramMap := map[string]any{
 		"ip": request.IP, "port": request.RelayPort, "units": units,
 		"guest": request.Guest, "openFirewall": request.OpenFirewall, "action": action, "certificateSha256": certificateHash, "confirm": request.Confirm,
+	}
+	if request.InstallSNI && (action == "install" || action == "attach" || action == "reinstall") {
+		if len(embeddedSNI) == 0 || len(embeddedSNIHash) != 64 {
+			return nil, errors.New("в сборке отсутствует SNI-релей")
+		}
+		const unit = "netbridge-selfhost-sni.service"
+		service, err := selfHostFiles.ReadFile("server/selfhost/" + unit)
+		if err != nil {
+			return nil, err
+		}
+		units[unit] = string(service)
+		paramMap["sniPayload"] = embeddedSNI
+		paramMap["sniHash"] = embeddedSNIHash
 	}
 	if action == "issue" {
 		paramMap["expiresDays"] = request.GuestExpiresDays

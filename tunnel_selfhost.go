@@ -136,6 +136,20 @@ func (c config) selfHostedTunnelConfig(probePort int, ipv6 bool, antigravityPort
 		hasSelected = true
 	}
 
+	var splitRules []fields
+	if probePort == 0 && c.sniRelay != nil && len(dnsDomains) > 0 {
+		sni, err := sniOutbound(c.sniRelay)
+		if err != nil {
+			return nil, err
+		}
+		outbounds = append(outbounds, sni)
+		ruleSets = append(ruleSets, buildInlineRuleSet(ruleSetDNS, nil, dnsDomains))
+		if len(proxyDomains) > 0 {
+			ruleSets = append(ruleSets, buildInlineRuleSet(ruleSetProxy, nil, proxyDomains))
+		}
+		splitRules = splitSNIRules(len(proxyDomains) > 0, c.UDPEnabled && c.HTTP3Enabled)
+	}
+
 	dnsRules := []fields{
 		{"domain": []string{"use-application-dns.net"}, "action": "predefined", "rcode": "NXDOMAIN"},
 	}
@@ -161,6 +175,7 @@ func (c config) selfHostedTunnelConfig(probePort int, ipv6 bool, antigravityPort
 		fields{"ip_cidr": lanBypassCIDRs, "action": "route", "outbound": "direct"},
 	)
 	if hasSelected {
+		routeRules = append(routeRules, splitRules...)
 		// Fast-path FakeIP-resolved TCP and disabled-HTTP/3 UDP/443 before sniff
 		// so proxied TCP dials immediately on SYN and FakeIP QUIC rejects on the
 		// first packet without waiting for fragmented PQ ClientHello reassembly.
@@ -172,6 +187,7 @@ func (c config) selfHostedTunnelConfig(probePort int, ipv6 bool, antigravityPort
 		}
 	}
 	routeRules = append(routeRules, fields{"ip_cidr": fakeIPRejectCIDRs, "action": "reject", "no_drop": true}, c.sniffRule())
+	routeRules = append(routeRules, splitRules...)
 	if hasSelected {
 		dnsRules = append(dnsRules,
 			fields{"rule_set": []string{ruleSetSelected}, "query_type": "A", "action": "route", "server": "selected", "rewrite_ttl": 60},
@@ -245,7 +261,7 @@ func (c config) selfHostedTunnelConfig(probePort int, ipv6 bool, antigravityPort
 		dnsRules = nil
 	}
 	doc := fields{
-		"log": fields{"level": "error"}, "inbounds": inbounds,
+		"log": fields{"level": c.engineLogLevel(probePort)}, "inbounds": inbounds,
 		"dns": tunnelDNS([]fields{
 			{"type": "tcp", "tag": selfHostDNSTag, "server": "127.0.0.1", "server_port": selfHostDNSPort, "detour": selfHostOutboundTag},
 			{"type": "fakeip", "tag": "selected", "inet4_range": c.pool4()},

@@ -45,6 +45,7 @@ type tunCommand struct {
 }
 
 type tunStartRequest struct {
+	LogRoutes    bool             `json:"logRoutes,omitempty"`
 	Config       config           `json:"config"`
 	UDP          *hysteriaProfile `json:"udp,omitempty"`
 	DiscordUDP   *hysteriaProfile `json:"discordUdp,omitempty"`
@@ -55,6 +56,7 @@ type tunStartRequest struct {
 }
 
 type tunReply struct {
+	Visits    []siteVisit `json:"visits,omitempty"`
 	Event     string
 	Message   string
 	Retryable bool              `json:",omitempty"`
@@ -427,6 +429,7 @@ func (a *controller) serveGlobalAttempt(s *session, allowReusedRetry bool) (resu
 	// Windows accounts with over-the-shoulder UAC elevation work cleanly.
 	a.mu.Lock()
 	snap, work, preset := s.config, a.work, a.preset
+	logRoutes := a.routeLogging
 	toolsDir := a.tools
 	rootWork := a.rootWork
 	a.mu.Unlock()
@@ -460,6 +463,7 @@ func (a *controller) serveGlobalAttempt(s *session, allowReusedRetry bool) (resu
 		c.localSecret = newAccessID()
 	}
 	startReq := &tunStartRequest{
+		LogRoutes:    logRoutes,
 		LocalSecret:  c.localSecret,
 		Config:       c,
 		UDP:          c.UDP,
@@ -545,6 +549,10 @@ func (a *controller) serveGlobalAttempt(s *session, allowReusedRetry bool) (resu
 				return errors.New("процесс TUN завершился")
 			}
 			switch reply.Event {
+			case "sites":
+				if logRoutes && connected && !stopping {
+					a.receiveSites(s, reply.Visits)
+				}
 			case "connected":
 				if !stopping {
 					connected = true
@@ -706,6 +714,16 @@ func runTunWorker(id string, parentPID uint32) error {
 		return err
 	}
 	ready := make(chan tunReadySignal)
+	var visits chan siteVisit
+	var siteTicker *time.Ticker
+	var siteTick <-chan time.Time
+	stopSites := func() {
+		if siteTicker != nil {
+			siteTicker.Stop()
+		}
+		siteTicker, siteTick, visits = nil, nil, nil
+	}
+	defer stopSites()
 	var stop context.CancelFunc
 	var done <-chan error
 	defer func() {
@@ -749,26 +767,44 @@ func runTunWorker(id string, parentPID uint32) error {
 					stop = cancelActive
 					result := make(chan error, 1)
 					done = result
-					go func() {
-						result <- runTunSession(active, req, runtimeDir, stateDir, func(message string, health connectionHealth) {
+					if req.LogRoutes {
+						visits = make(chan siteVisit, siteBatchSize)
+					}
+					go func(sites chan<- siteVisit) {
+						result <- runTunSession(active, req, runtimeDir, stateDir, sites, func(message string, health connectionHealth) {
 							select {
 							case ready <- tunReadySignal{Warning: message, Health: health}:
 							case <-active.Done():
 							}
 						})
-					}()
+					}(visits)
 				}
 			case "stop":
 				if stop != nil {
 					stop()
 				}
 			}
+		case <-siteTick:
+			if len(visits) > 0 {
+				batch := make([]siteVisit, len(visits))
+				for i := range batch {
+					batch[i] = <-visits
+				}
+				if err := writeReply(tunReply{Event: "sites", Visits: batch}); err != nil {
+					return err
+				}
+			}
 		case sig := <-ready:
+			if visits != nil {
+				siteTicker = time.NewTicker(250 * time.Millisecond)
+				siteTick = siteTicker.C
+			}
 			h := sig.Health
 			if err := writeReply(tunReply{Event: "connected", Message: sig.Warning, Health: &h}); err != nil {
 				return err
 			}
 		case err := <-done:
+			stopSites()
 			stop()
 			stop, done = nil, nil
 			idleTimer.Reset(tunWorkerIdleTimeout)

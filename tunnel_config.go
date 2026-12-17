@@ -458,7 +458,7 @@ func (c config) tunnelConfigWithOptions(probePort int, ipv6 bool, antigravityPor
 		outbounds = append(outbounds, discordOutbound)
 	}
 	doc := fields{
-		"log":      fields{"level": "error"},
+		"log":      fields{"level": c.engineLogLevel(probePort)},
 		"inbounds": inbounds,
 		"dns": tunnelDNS([]fields{
 			{"type": "https", "tag": "smart", "server": ip.String(), "server_port": dohPort,
@@ -496,6 +496,13 @@ func tunnelDNS(servers, rules []map[string]any, ipv6 bool, final string) map[str
 }
 
 var discordProcesses = []string{"Discord.exe", "DiscordSystemHelper.exe", "DiscordPTB.exe", "DiscordCanary.exe"}
+
+func (c config) engineLogLevel(probePort int) string {
+	if c.logRoutes && probePort == 0 {
+		return "debug"
+	}
+	return "error"
+}
 
 func (c config) tunnelInbounds() []map[string]any {
 	// Always attach both IPv4 and ULA IPv6 addresses to the TUN adapter so

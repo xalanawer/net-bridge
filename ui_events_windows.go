@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -46,13 +47,34 @@ func (l *eventLog) add(level anyui.LogLevel, text string) {
 	if n := len(l.entries); n > 0 && l.entries[n-1].Text == text && l.entries[n-1].Level == level {
 		return
 	}
+	l.appendEntry(level, text)
+}
+
+// Repeated connections are already coalesced in the worker for a short
+// interval. The event log's permanent adjacent-line filter is for status only.
+func (l *eventLog) addSite(v siteVisit) {
+	if !v.valid() {
+		return
+	}
+	l.ensureInit()
+	l.appendEntry(anyui.LogInfo, "["+v.Via+"] "+v.Host)
+}
+
+func (l *eventLog) clearSites() {
+	l.entries = slices.DeleteFunc(l.entries, func(e anyui.LogEntry) bool {
+		return strings.HasPrefix(e.Text, "["+viaDNS+"] ") || strings.HasPrefix(e.Text, "["+viaProxy+"] ") ||
+			strings.HasPrefix(e.Text, "["+viaDNSProxy+"] ") || strings.HasPrefix(e.Text, "["+viaDNSDirect+"] ")
+	})
+}
+
+func (l *eventLog) appendEntry(level anyui.LogLevel, text string) {
 	l.entries = append(l.entries, anyui.LogEntry{
 		Level:     level,
 		Timestamp: l.currentTime().Format("15:04:05"),
 		Text:      text,
 	})
 	if len(l.entries) > maxEventLogEntries {
-		l.entries = append(l.entries[:0], l.entries[len(l.entries)-maxEventLogEntries:]...)
+		l.entries = slices.Delete(l.entries, 0, len(l.entries)-maxEventLogEntries)
 	}
 }
 

@@ -784,6 +784,11 @@ func (d *desktop) drawRoutingTabs(u *anyui.UI, tr *uiStrings) {
 						u.SetFocus("")
 						d.routingTab = "dns"
 					}
+					note := tr.DNSNoteVPS
+					if d.draft.AccessID != "" {
+						note = tr.DNSNoteSelfHost
+					}
+					u.Tooltip(note, u.CurrentArea())
 				}},
 				anyui.FlexItem{Weight: 1, Fn: func() {
 					active := d.routingTab == "proxy"
@@ -805,6 +810,7 @@ func (d *desktop) drawRoutingTabs(u *anyui.UI, tr *uiStrings) {
 						u.SetFocus("")
 						d.routingTab = "proxy"
 					}
+					u.Tooltip(tr.ProxyNote, u.CurrentArea())
 				}},
 			)
 		})

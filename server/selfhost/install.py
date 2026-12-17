@@ -3,6 +3,9 @@
 import base64
 from datetime import datetime, timedelta, timezone
 import hashlib
+import gzip
+import hmac
+import ssl
 import io
 import ipaddress
 import json
@@ -58,6 +61,7 @@ SYSCTL_FIXED_TARGETS = (
 )
 SERVICE = "netbridge-selfhost.service"
 DNS_SERVICE = "netbridge-selfhost-dns.service"
+SNI_SERVICE = "netbridge-selfhost-sni.service"
 DNS_PORT = 28054
 REINSTALL_CONFIRMATIONS = ("ПЕРЕУСТАНОВИТЬ", "REINSTALL")
 EXTRA_SBIN_PATH = "/usr/local/sbin:/usr/sbin:/sbin"
@@ -207,7 +211,7 @@ def apply_selinux_context(paths):
 
 def prepare_unit(name, content, port):
     normalized = content.replace("\r\n", "\n").replace("\r", "\n")
-    if name != SERVICE or port < 1024:
+    if name not in (SERVICE, SNI_SERVICE) or port < 1024:
         return normalized
     lines = []
     for line in normalized.splitlines():
@@ -372,6 +376,7 @@ def expiry_files():
 def artifact_paths():
     return (
         *expiry_files(),
+        ROOT / "sni-state.json", BIN / "sni", SYSTEMD / SNI_SERVICE,
         *(ROOT / name for name in (*MANAGED_ROOT_FILES, "removal.json")),
         *(BIN / name for name in MANAGED_BIN_FILES),
         SYSTEMD / SERVICE, SYSTEMD / DNS_SERVICE,
@@ -1021,7 +1026,7 @@ def _safe_shlex_split(text):
         return []
 
 
-def ufw_has_port_rule(port):
+def ufw_has_port_rule(port, proto="udp"):
     for line in ufw_added_lines():
         if not line.strip().startswith("ufw "):
             continue
@@ -1031,7 +1036,7 @@ def ufw_has_port_rule(port):
         if "out" in words or "on" in words:
             continue
         # Only count unrestricted inbound IPv4/any allow rules so IP-scoped
-        # or deny/reject rules never prevent opening UDP/<port>.
+        # or deny/reject rules never prevent opening the port.
         restricted = False
         for i, tok in enumerate(words):
             if tok in ("from", "to"):
@@ -1040,33 +1045,33 @@ def ufw_has_port_rule(port):
                     break
         if restricted:
             continue
-        if f"{port}/udp" in words:
+        if f"{port}/{proto}" in words:
             return True
         pairs = set(zip(words, words[1:]))
-        if ("proto", "udp") in pairs and ("port", str(port)) in pairs:
+        if ("proto", proto) in pairs and ("port", str(port)) in pairs:
             return True
     return False
 
 
-def owns_firewall_rule(port):
+def owns_firewall_rule(port, proto="udp"):
     if not find_tool("ufw"):
         return False
-    marker = f"NetBridge Self-Hosted {port}"
+    marker = f"NetBridge Self-Hosted {port}" if proto == "udp" else f"NetBridge SNI {port}"
     for line in ufw_added_lines():
         stripped = line.strip()
         if not stripped.endswith((f"'{marker}'", f'"{marker}"')):
             continue
-        if stripped.startswith(f"ufw allow {port}/udp comment "):
+        if stripped.startswith(f"ufw allow {port}/{proto} comment "):
             return True
         words = _safe_shlex_split(stripped)
         pairs = set(zip(words, words[1:]))
-        if words[:2] == ["ufw", "allow"] and ("port", str(port)) in pairs and ("proto", "udp") in pairs:
+        if words[:2] == ["ufw", "allow"] and ("port", str(port)) in pairs and ("proto", proto) in pairs:
             return True
     return False
 
 
-def ufw_port_spec(port):
-    return ["allow", "proto", "udp", "from", "any", "to", "0.0.0.0/0", "port", str(port)]
+def ufw_port_spec(port, proto="udp"):
+    return ["allow", "proto", proto, "from", "any", "to", "0.0.0.0/0", "port", str(port)]
 
 
 def delete_owned_ufw_rule(port, rule_spec=None, *, check=True):
@@ -1111,35 +1116,35 @@ def firewalld_interface_zone():
     return ""
 
 
-def open_firewalld_port(port, added_scopes, zone="", before_add=None):
+def open_firewalld_port(port, added_scopes, zone="", before_add=None, proto="udp"):
     zone_opts = (f"--zone={zone}",) if zone else ()
     for scope in ("permanent", "runtime"):
         options = (*zone_opts, "--permanent") if scope == "permanent" else zone_opts
-        current = command("firewall-cmd", *options, f"--query-port={port}/udp", check=False)
+        current = command("firewall-cmd", *options, f"--query-port={port}/{proto}", check=False)
         if current.returncode == 0:
             continue
         if current.returncode != 1:
-            raise RuntimeError(f"Could not check the {scope} firewalld rule for UDP/{port}.")
+            raise RuntimeError(f"Could not check the {scope} firewalld rule for {proto}/{port}.")
         if before_add:
             before_add(scope)
-        command("firewall-cmd", *options, f"--add-port={port}/udp")
+        command("firewall-cmd", *options, f"--add-port={port}/{proto}")
         added_scopes.append(scope)
 
 
-def remove_firewalld_port(port, scopes, *, zone="", check=True, offline=False):
+def remove_firewalld_port(port, scopes, *, zone="", check=True, offline=False, proto="udp"):
     zone_opts = (f"--zone={zone}",) if zone else ()
     for scope in reversed(scopes):
         if offline:
             if scope != "permanent":
                 continue
-            current = command("firewall-offline-cmd", *zone_opts, f"--query-port={port}/udp", check=False)
+            current = command("firewall-offline-cmd", *zone_opts, f"--query-port={port}/{proto}", check=False)
             if current.returncode != 1:
-                command("firewall-offline-cmd", *zone_opts, f"--remove-port={port}/udp", check=check)
+                command("firewall-offline-cmd", *zone_opts, f"--remove-port={port}/{proto}", check=check)
             continue
         options = (*zone_opts, "--permanent") if scope == "permanent" else zone_opts
-        current = command("firewall-cmd", *options, f"--query-port={port}/udp", check=False)
+        current = command("firewall-cmd", *options, f"--query-port={port}/{proto}", check=False)
         if current.returncode != 1:
-            command("firewall-cmd", *options, f"--remove-port={port}/udp", check=check)
+            command("firewall-cmd", *options, f"--remove-port={port}/{proto}", check=check)
 
 
 # Recognize drop-ins from older releases only. New deployments leave host
@@ -1171,6 +1176,123 @@ def remove_managed_journald():
             JOURNALD_CONF.unlink(missing_ok=True)
     except (OSError, UnicodeError):
         pass
+
+
+def wait_sni(port):
+    ip = (ROOT / "public-ip").read_text().strip()
+    tls = ssl.create_default_context(cafile=str(ROOT / "server.crt"))
+    tls.minimum_version = ssl.TLSVersion.TLSv1_3
+    account = json.loads((ROOT / "config.json").read_text())["auth"]["userpass"]["owner"]
+    token = hmac.new(account.encode(), b"NetBridge/SNI/v1/owner", hashlib.sha256).hexdigest()
+    auth = base64.b64encode(f"owner:{token}".encode())
+    for _ in range(25):
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=1) as conn:
+                with tls.wrap_socket(conn, server_hostname=ip) as channel:
+                    channel.sendall(b"CONNECT sni.invalid:443 HTTP/1.1\r\nHost: sni.invalid:443\r\n"
+                                    b"Proxy-Authorization: Basic " + auth + b"\r\n\r\n")
+                    response = b""
+                    while b"\r\n\r\n" not in response and len(response) < 4096:
+                        part = channel.recv(4096)
+                        if not part:
+                            break
+                        response += part
+                    if response.startswith(b"HTTP/1.1 200 ") and b"\r\nNetBridge-SNI: 1\r\n" in response:
+                        return
+        except OSError:
+            pass
+        time.sleep(0.2)
+    raise RuntimeError(f"SNI relay did not authenticate on TCP/{port}.")
+
+
+def remove_sni(port):
+    marker = ROOT / "sni-state.json"
+    if not marker.exists():
+        return
+    state = json.loads(marker.read_text())
+    if state.get("port") != port:
+        raise RuntimeError("The SNI listener does not match this installation.")
+    unit = SYSTEMD / SNI_SERVICE
+    if unit.exists():
+        command("systemctl", "disable", "--now", SNI_SERVICE)
+    if state.get("ufw"):
+        if not find_tool("ufw"):
+            raise RuntimeError("Restore ufw to remove the NetBridge SNI rule.")
+        if owns_firewall_rule(port, "tcp"):
+            command("ufw", "--force", "delete", *ufw_port_spec(port, "tcp"))
+    if state.get("scopes"):
+        offline = not firewalld_running()
+        if offline and not find_tool("firewall-offline-cmd"):
+            raise RuntimeError("Restore firewalld to remove the NetBridge SNI rule.")
+        remove_firewalld_port(port, state["scopes"], zone=state["zone"], offline=offline, proto="tcp")
+    unit.unlink(missing_ok=True)
+    (BIN / "sni").unlink(missing_ok=True)
+    command("systemctl", "daemon-reload")
+    marker.unlink()
+
+
+def open_sni_firewall(request, marker, state):
+    port = state["port"]
+    if request.get("openFirewall") is True:
+        if find_tool("ufw") and "Status: active" in command("ufw", "status").stdout:
+            if not ufw_has_port_rule(port, "tcp"):
+                state["ufw"] = True
+                replace_private_json(marker, state)
+                command("ufw", *ufw_port_spec(port, "tcp"), "comment", f"NetBridge SNI {port}")
+        elif firewalld_running():
+            state.setdefault("zone", firewalld_interface_zone())
+
+            def remember(scope):
+                if scope not in state["scopes"]:
+                    state["scopes"].append(scope)
+                replace_private_json(marker, state)
+
+            open_firewalld_port(port, [], zone=state["zone"], before_add=remember, proto="tcp")
+
+
+def install_sni(request):
+    """Optional independent add-on. Never stop Hysteria or replace existing credentials."""
+    endpoint = discover(request)
+    port = endpoint.get("port")
+    if endpoint["kind"] != "managed" or port != request["port"]:
+        raise RuntimeError("SNI requires a managed Self-Hosted installation.")
+    verify_installed(endpoint)
+    marker, binary, unit = ROOT / "sni-state.json", BIN / "sni", SYSTEMD / SNI_SERVICE
+    payload = base64.b64decode(request["sniPayload"], validate=True)
+    with gzip.GzipFile(fileobj=io.BytesIO(payload)) as stream:
+        data = stream.read((24 << 20) + 1)
+    if len(data) > 24 << 20 or not data.startswith(b"\x7fELF") or hashlib.sha256(data).hexdigest() != request["sniHash"]:
+        raise RuntimeError("SNI executable was damaged in transit.")
+    service = prepare_unit(SNI_SERVICE, request["units"][SNI_SERVICE], port).encode()
+    if marker.is_file():
+        state = json.loads(marker.read_text())
+        if state.get("phase") == "ready":
+            if state.get("port") != port or binary.read_bytes() != data or unit.read_bytes() != service:
+                raise RuntimeError("Remove the previous SNI add-on before installing a different version.")
+            wait_sni(port)
+            open_sni_firewall(request, marker, state)
+            return
+        remove_sni(port)
+    if binary.exists() or unit.exists() or command("systemctl", "cat", SNI_SERVICE, check=False).returncode == 0:
+        raise RuntimeError("Unmanaged SNI files or service already exist.")
+    confirm_port("0.0.0.0", port, socket.SOCK_STREAM)
+    state = {"phase": "installing", "port": port, "scopes": [], "ufw": False}
+    replace_private_json(marker, state)
+    try:
+        replace_file(binary, data, 0o755)
+        apply_selinux_context((binary,))
+        replace_file(unit, service, 0o644)
+        command("systemctl", "daemon-reload")
+        command("systemctl", "enable", "--now", SNI_SERVICE)
+        wait_sni(port)
+        command("systemctl", "is-active", "--quiet", SNI_SERVICE)
+        open_sni_firewall(request, marker, state)
+        state["phase"] = "ready"
+        replace_private_json(marker, state)
+        sync_directory(ROOT)
+    except Exception:
+        remove_sni(port)
+        raise
 
 
 def remove_selfhost(request):
@@ -1224,6 +1346,7 @@ def remove_selfhost(request):
         if ROOT.is_dir():
             replace_private_json(marker, removal)
 
+    remove_sni(endpoint["port"])
     remove_guest_expiry()
     if (SYSTEMD / SERVICE).exists():
         command("systemctl", "disable", "--now", SERVICE)
@@ -1416,7 +1539,14 @@ def main():
         }.get(request.get("action", "install"))
         if operation is None:
             raise RuntimeError("Unknown NetBridge operation.")
-        payload = json.dumps(operation(request))
+        result = operation(request)
+        if request.get("sniPayload") and request.get("action") in ("install", "attach", "reinstall"):
+            try:
+                install_sni(request)
+            except Exception:
+                # The primary transaction is already committed and must remain usable.
+                result["sniFailed"] = True
+        payload = json.dumps(result)
         print(f"{JSON_BEGIN}\n{payload}\n{JSON_END}", flush=True)
 
 

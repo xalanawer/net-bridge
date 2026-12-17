@@ -76,6 +76,7 @@ func readHello(ctx context.Context, conn net.Conn) (string, []byte, error) {
 }
 
 type sniRelay struct {
+	ingress     *selfHostIngress
 	routes      *atomic.Pointer[routes]
 	resolver    *net.Resolver
 	local       *atomic.Pointer[map[netip.Addr]bool]
@@ -161,7 +162,7 @@ func (s *sniRelay) accept(listener net.Listener) error {
 			continue
 		}
 		peer := tcpAddr.AddrPort().Addr().Unmap()
-		if !s.routes.Load().allowedClient(peer) {
+		if s.ingress == nil && !s.routes.Load().allowedClient(peer) {
 			if s.metrics != nil {
 				s.metrics.sniRejected.Add(1)
 			}
@@ -211,18 +212,31 @@ func (s *sniRelay) relay(conn net.Conn) {
 	if baseCtx == nil {
 		baseCtx = context.Background()
 	}
+	client, ok := conn.(relayStream)
+	if !ok {
+		return
+	}
+	if s.ingress != nil {
+		if client = s.ingress.authorize(baseCtx, conn); client == nil {
+			return
+		}
+	}
 	ctx, cancel := context.WithTimeout(baseCtx, 8*time.Second)
 	defer cancel()
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-	host, initial, err := readHello(ctx, conn)
+	host, initial, err := readHello(ctx, client)
 	policy := s.routes.Load()
-	if err != nil || !policy.allowedHost(host) {
+	if err != nil || (s.ingress != nil && !validHost(host)) || (s.ingress == nil && !policy.allowedHost(host)) {
 		if s.metrics != nil {
 			s.metrics.sniRejected.Add(1)
 		}
 		return
 	}
-	addresses, err := s.resolver.LookupNetIP(ctx, "ip", host+".")
+	family := "ip"
+	if s.ingress != nil {
+		family = "ip4"
+	}
+	addresses, err := s.resolver.LookupNetIP(ctx, family, host+".")
 	if err != nil {
 		if s.metrics != nil {
 			s.metrics.sniDialFailed.Add(1)
@@ -273,7 +287,7 @@ func (s *sniRelay) relay(conn net.Conn) {
 	if _, err := upstreamTCP.Write(initial); err != nil {
 		return
 	}
-	relayTLSWithContext(baseCtx, clientTCP, upstreamTCP, timeout)
+	relayTLSWithContext(baseCtx, client, upstreamTCP, timeout)
 }
 
 func capHappyEyeballsTargets(targets []netip.Addr) []netip.Addr {
@@ -401,7 +415,12 @@ func relayTLSWithIdleTimeout(client, upstream *net.TCPConn, idleTimeout time.Dur
 	relayTLSWithContext(context.Background(), client, upstream, idleTimeout)
 }
 
-func relayTLSWithContext(ctx context.Context, client, upstream *net.TCPConn, idleTimeout time.Duration) {
+type relayStream interface {
+	net.Conn
+	CloseWrite() error
+}
+
+func relayTLSWithContext(ctx context.Context, client, upstream relayStream, idleTimeout time.Duration) {
 	if ctx != nil && ctx.Err() != nil {
 		return
 	}
@@ -436,7 +455,7 @@ func relayTLSWithContext(ctx context.Context, client, upstream *net.TCPConn, idl
 		}
 		deadlineMu.Unlock()
 	}
-	markHalfClose := func(dst, src *net.TCPConn) {
+	markHalfClose := func(dst, src relayStream) {
 		deadlineMu.Lock()
 		if !aborted {
 			d := time.Now().Add(grace)
@@ -455,7 +474,7 @@ func relayTLSWithContext(ctx context.Context, client, upstream *net.TCPConn, idl
 		defer stop()
 	}
 
-	copyStream := func(dst, src *net.TCPConn) {
+	copyStream := func(dst, src relayStream) {
 		bp := sniCopyBufPool.Get().(*[]byte)
 		buf := *bp
 		defer sniCopyBufPool.Put(bp)

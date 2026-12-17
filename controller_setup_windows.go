@@ -53,6 +53,7 @@ type setupStatus struct {
 	rotateCert         bool
 	alreadyPersisted   bool
 	manualFirewallPort int
+	sniWarningPort     int
 	unverified         bool
 	importedKey        bool
 }
@@ -344,6 +345,13 @@ func (a *controller) connectSelfHostNamed(request selfHostRequest, installation 
 		var result setupStatus
 		if profiles.ManualFirewall {
 			result.manualFirewallPort = request.RelayPort
+		}
+		if request.InstallSNI {
+			check, cancel := context.WithTimeout(ctx, 3*time.Second)
+			if profiles.SNIFailed || !probeSNI(check, &profiles.Owner) {
+				result.sniWarningPort = request.RelayPort
+			}
+			cancel()
 		}
 		access := managedAccess{
 			Server: profiles.Owner, DNSDomains: c.DNSDomains, ProxyDomains: selfHostedProxyDomains(c),
@@ -921,43 +929,7 @@ func (a *controller) switchProfile(id string) error {
 		return nil
 	}
 
-	done := make(chan struct{})
-	a.taskDone = done
-	a.reconnect = true
-	a.state.Task = "apply"
-	a.state.Phase = "stopping"
-	a.state.Issue = false
-	a.state.MessageKind = msgKindInfo
-	a.state.Message = fmt.Sprintf("Переключаемся на «%s»…", profileName)
-	a.notifyLocked()
-	service.cancel()
-	go func() {
-		defer close(done)
-		<-service.done
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		if service.err != nil {
-			a.state.Phase = "error"
-			a.state.Issue = true
-			a.state.MessageKind = msgKindError
-			a.state.Message = service.err.Error()
-		} else if a.reconnect && a.ctx.Err() == nil {
-			if launchErr := a.launchLocked(); launchErr != nil {
-				a.state.Phase = "error"
-				a.state.Issue = true
-				a.state.MessageKind = msgKindError
-				a.state.Message = launchErr.Error()
-			}
-		} else if a.state.Phase == "stopping" {
-			a.state.Phase = "idle"
-			a.state.MessageKind = msgKindInfo
-			a.state.Message = fmt.Sprintf("Выбран ключ «%s».", profileName)
-		}
-		a.reconnect = false
-		a.taskDone = nil
-		a.state.Task = ""
-		a.notifyLocked()
-	}()
+	a.reconnectLocked(service, fmt.Sprintf("Переключаемся на «%s»…", profileName), fmt.Sprintf("Выбран ключ «%s».", profileName))
 	return nil
 }
 

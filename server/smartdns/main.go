@@ -30,6 +30,7 @@ func main() {
 }
 
 func run() error {
+	selfHost := flag.Bool("selfhost-sni", false, "authenticated SNI relay using systemd Self-Hosted credentials")
 	rules := flag.String("rules", "routes.json", "JSON for SNI allowlist and DNS rules")
 	dnsBind := flag.String("doh-bind", "127.0.0.1:18053", "loopback HTTP backend for the TLS frontend")
 	sniBind := flag.String("sni-bind", "127.0.0.1:18443", "TCP SNI bind address")
@@ -62,6 +63,9 @@ func run() error {
 		return errors.New("metrics-interval must be 0 or at least 1s")
 	}
 
+	if *selfHost {
+		return runSelfHostSNI(*maxSNIConns, *maxPerIP, *sniIdleTimeout, *check)
+	}
 	bindDNS, err := netip.ParseAddrPort(*dnsBind)
 	if err != nil || !bindDNS.Addr().IsLoopback() || bindDNS.Port() == 0 || bindDNS.Addr().Zone() != "" {
 		return errors.New("DoH backend must bind a loopback address")

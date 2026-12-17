@@ -24,7 +24,6 @@ type desktopPage string
 const (
 	pageDashboard  desktopPage = "dashboard"
 	pageRouting    desktopPage = "routing"
-	pageTests      desktopPage = "tests"
 	pageLogs       desktopPage = "logs"
 	pageSettings   desktopPage = "settings"
 	pageServer     desktopPage = "server"
@@ -74,7 +73,6 @@ type desktop struct {
 	routingCompactDetail bool
 	setup                setupForm
 	events               eventLog
-	tests                serviceTestRunner
 	motion               uiMotion
 	clock                func() time.Time
 	connectedAt          time.Time
@@ -98,6 +96,7 @@ type desktop struct {
 	// Confirmation modals (long-lived state fields per AnyUI Modal contract)
 	confirmQuitOpen        bool
 	confirmClearLogsOpen   bool
+	confirmLoggingOpen     bool
 	confirmRemoveGroupOpen bool
 	confirmDeleteKeyOpen   bool
 	pendingModalFocus      string
@@ -158,6 +157,9 @@ func runDesktop(a *controller, profileOverride string, launchAtLogin bool) error
 	d.home()
 	prefs, err := preferences()
 	d.preferences = prefs
+	a.mu.Lock()
+	a.routeLogging = prefs.RouteLogging
+	a.mu.Unlock()
 	if err != nil {
 		d.preferencesErr = err.Error()
 	}
@@ -317,14 +319,6 @@ func (d *desktop) bindWindow(u *anyui.UI) {
 			d.setPage(pageRouting)
 		}
 	})
-	u.Shortcut(anyui.Key('3'), anyui.Modifiers{Ctrl: true}, func() {
-		if d.hasModalOpen() || d.hasNonToastOverlay(u) {
-			return
-		}
-		if !d.view.NeedsSetup && d.isMainShellPage() {
-			d.setPage(pageTests)
-		}
-	})
 	u.Shortcut(anyui.Key('4'), anyui.Modifiers{Ctrl: true}, func() {
 		if d.hasModalOpen() || d.hasNonToastOverlay(u) {
 			return
@@ -480,9 +474,6 @@ func (d *desktop) refreshStatus() {
 	prevPhase := d.state.Phase
 	prevPublished := d.state.PublishedSeq
 	d.state = d.controller.status()
-	if prevPhase != d.state.Phase {
-		d.tests.stop()
-	}
 	if d.state.PublishedSeq > prevPublished {
 		if err := d.loadProfile(); err != nil {
 			d.message = err.Error()
@@ -521,6 +512,11 @@ func (d *desktop) refreshStatus() {
 		}
 	}
 	d.events.recordState(d.state, d.tr(), d.lang())
+	if d.preferences.RouteLogging {
+		for _, visit := range d.controller.takeSites() {
+			d.events.addSite(visit)
+		}
+	}
 	if d.state.DisconnectSeq != d.lastDisconnectSeq {
 		d.lastDisconnectSeq = d.state.DisconnectSeq
 		d.notifyUnexpectedDisconnect(d.state.Message)
@@ -551,7 +547,6 @@ func (d *desktop) notifyUnexpectedDisconnect(detail string) {
 }
 
 func (d *desktop) quit() {
-	d.tests.stop()
 	d.stopToastTimer()
 	d.motion.stop()
 	if d.tray != nil {
@@ -618,7 +613,7 @@ func (d *desktop) home() {
 
 func (d *desktop) isMainShellPage() bool {
 	switch d.page {
-	case pageDashboard, pageRouting, pageTests, pageLogs, pageSettings, pageServer:
+	case pageDashboard, pageRouting, pageLogs, pageSettings, pageServer:
 		return true
 	default:
 		return false
@@ -626,7 +621,7 @@ func (d *desktop) isMainShellPage() bool {
 }
 
 func (d *desktop) hasModalOpen() bool {
-	return d.confirmQuitOpen || d.confirmClearLogsOpen || d.confirmRemoveGroupOpen || d.confirmDeleteKeyOpen
+	return d.confirmQuitOpen || d.confirmLoggingOpen || d.confirmClearLogsOpen || d.confirmRemoveGroupOpen || d.confirmDeleteKeyOpen
 }
 
 func (d *desktop) runDialogAsync(fn func()) {
@@ -756,6 +751,8 @@ func (d *desktop) defaultModalFocusID() string {
 	switch {
 	case d.confirmQuitOpen:
 		return "modal-quit-cancel"
+	case d.confirmLoggingOpen:
+		return "modal-logging-cancel"
 	case d.confirmClearLogsOpen:
 		return "modal-logs-cancel"
 	case d.confirmRemoveGroupOpen:
@@ -796,7 +793,7 @@ func (d *desktop) draw(u *anyui.UI) {
 		switch d.page {
 		case pageWelcome:
 			d.drawWelcome(u)
-		case pageDashboard, pageRouting, pageTests, pageLogs, pageSettings, pageServer:
+		case pageDashboard, pageRouting, pageLogs, pageSettings, pageServer:
 			d.drawMainShell(u)
 		default:
 			d.drawSetup(u)

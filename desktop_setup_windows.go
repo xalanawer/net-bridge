@@ -46,6 +46,7 @@ type setupForm struct {
 	connectWhenReady                 bool
 	shareOnly                        bool
 	openFirewall                     bool
+	installSNI                       bool
 }
 
 func (d *desktop) resetSetup() {
@@ -316,9 +317,19 @@ func (d *desktop) drawServerChoice(u *anyui.UI, blocked bool) {
 		}
 		return
 	}
-	if s.installation.Kind != "managed" {
+	if len(embeddedSNI) > 0 && !s.shareOnly {
+		uiGroupedSettingRow(u, "install-sni", d.updateCopy("Установить SNI-релей", "Install SNI relay"), d.updateCopy("Для HTTPS из списка DNS. Использует тот же номер порта по TCP.", "HTTPS for the DNS list uses the same port number over TCP."), &s.installSNI, blocked, "")
+	}
+	if s.installation.Kind != "managed" || s.installSNI {
+		caption := d.updateCopy("Открыть UDP-порт для всех IPv4", "Open UDP port to all IPv4 clients")
+		if s.installSNI {
+			caption = d.updateCopy("Открыть TCP и UDP для всех IPv4", "Open TCP and UDP to all IPv4 clients")
+			if s.installation.Kind == "managed" {
+				caption = d.updateCopy("Открыть TCP-порт для всех IPv4", "Open TCP port to all IPv4 clients")
+			}
+		}
 		uiGroupedSettingRow(u, "firewall-policy",
-			d.updateCopy("Открыть UDP-порт для всех IPv4", "Open UDP port to all IPv4 clients"),
+			caption,
 			d.updateCopy("Если выключено, настройте firewall вручную.", "If off, configure the firewall manually."), &s.openFirewall, blocked, "")
 	}
 	if s.shareOnly {
@@ -994,7 +1005,7 @@ func (s *setupForm) hostRequest(credentials bool, tr *uiStrings) (selfHostReques
 	relayPort, _ := strconv.Atoi(strings.TrimSpace(s.relayPort))
 	request := selfHostRequest{
 		IP: strings.TrimSpace(s.ip), User: strings.TrimSpace(s.user), SSHPort: sshPort, RelayPort: relayPort,
-		OpenFirewall: s.openFirewall, Fingerprint: s.fingerprint, Confirm: strings.TrimSpace(s.confirm),
+		InstallSNI: s.installSNI, OpenFirewall: s.openFirewall, Fingerprint: s.fingerprint, Confirm: strings.TrimSpace(s.confirm),
 	}
 	if _, err := request.address(); err != nil {
 		return selfHostRequest{}, err
@@ -1084,6 +1095,10 @@ func (d *desktop) finishSetup() {
 	var firewallHint string
 	if result.manualFirewallPort != 0 {
 		firewallHint = fmt.Sprintf(d.tr().ManualFirewallHint, result.manualFirewallPort)
+	}
+	if result.sniWarningPort != 0 {
+		hint := d.updateCopy("SNI-релей недоступен. Проверьте службу и TCP/%d на VPS. Пока используется Hysteria 2.", "SNI relay unavailable. Check the service and TCP/%d on the VPS. Using Hysteria 2 for now.")
+		firewallHint = strings.TrimSpace(firewallHint + " " + fmt.Sprintf(hint, result.sniWarningPort))
 	}
 	if result.Error != "" {
 		msg := result.Error

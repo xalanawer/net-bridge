@@ -50,11 +50,18 @@ Updating the desktop from GitHub does not redeploy the VPS. Manage server compon
 
 ## Coexistence with Other Services
 
-Self-Hosted binds only:
+Self-Hosted listeners
 - `0.0.0.0:<chosen-udp-port>/UDP`
 - `127.0.0.1:28054/TCP+UDP`
+- Optional SNI ingress on `0.0.0.0:<chosen-udp-port>/TCP`
 
-It does not modify Nginx, Apache, Caddy, SSH, or TCP ports, and can run alongside existing websites or a legacy NetBridge VPS installation by selecting a free UDP port (for example, `9443`).
+## Separate SNI relay for DNS-list HTTPS
+
+In a client packaged by `scripts/build.ps1`, select **Install SNI relay** during a new setup or when attaching to an existing managed VPS. Choose a port free for TCP as well as UDP. Allow incoming IPv4 TCP on that number in the host and provider firewalls. The firewall switch is optional. No reissue of keys is needed. A source-only `go build` can use an existing relay but does not embed the optional installer payload.
+
+The packaged Linux amd64 `netbridge-smartdns` runs in `-selfhost-sni` mode as `netbridge-selfhost-sni.service`. It shares the managed certificate and account list via systemd credentials. Its unit follows restarts of the Hysteria service. Provisioning checks SHA-256, authenticated TLS on loopback and service status before adding an optional firewall rule. Failure rolls back the add-on independently of Hysteria. Removing the managed VPS installation removes this add-on and its owned firewall rules. A different existing SNI build is never silently overwritten.
+
+Reconnect the Windows tunnel and check the activity log. A DNS-only HTTPS connection should show `[DNS]`. Explicit Proxy matches show `[Proxy]`. Check `systemctl status netbridge-selfhost-sni.service` and the TCP firewall if the client reports fallback. See [routing details](ROUTING.md).
 
 ## Multi-session QUIC resilience & parallel DNS
 

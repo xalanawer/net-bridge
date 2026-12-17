@@ -20,7 +20,7 @@ Its goal is selective routing: only domains and networks listed in your routing 
 
 - **Selective Windows TUN Mode** — Creates a virtual Wintun adapter (`NetBridge`) managed by an isolated, elevated worker process (`--tun-worker`) running pinned `netbridge-sing-box.exe` from an Administrator-only runtime directory (`%ProgramData%\NetBridge\runtime`), with DACL protection against unauthorized termination.
 - **Two Server Deployment Models:**
-  - **Self-Hosted (Recommended for single-click VPS setup):** Deploys Hysteria 2 + local `dnsproxy` over SSH with host-key fingerprint pinning, SHA-256 verification, systemd sandboxing, and shareable `netbridge://v1/…` guest access keys (with owner-controlled revocation).
+  - **Self-Hosted (Recommended for single-click VPS setup):** Deploys Hysteria 2, local `dnsproxy` and an optional [separate SNI relay](SELFHOST.md) over SSH with host-key fingerprint pinning, SHA-256 verification, systemd sandboxing, and shareable `netbridge://v1/…` guest access keys (with owner-controlled revocation).
   - **Full VPS Stack (Advanced):** Combines HAProxy L4 SNI ingress, Caddy with `forward_proxy` (NaïveProxy/CONNECT) + DoH frontend, NetBridge Smart DNS / SNI relay (`server/smartdns`), cached `dnsproxy`, and optional Hysteria 2 UDP / Discord voice relays.
 - **Encrypted Credential Storage** — Access keys and proxy profiles are encrypted at rest with Windows DPAPI (`CryptProtectData` scoped to the current user).
 - **Local HTTP & SOCKS5 Proxies** — While connected in Global mode, local loopback proxies are exposed on `127.0.0.1:8080` (HTTP) and `127.0.0.1:1080` (SOCKS5) for apps needing explicit proxy configuration.
@@ -104,7 +104,7 @@ An Inno Setup script is provided at [scripts/installer.iss](../scripts/installer
 
 ## Updating the application
 
-Download [v0.2.1 from GitHub Releases](https://github.com/xalanawer/net-bridge/releases/tag/v0.2.1). The in-app updater reads a separate signed channel that may lag behind Releases. To check that channel, select **Settings → Update application** or use the welcome screen.
+Download [v0.2.2 from GitHub Releases](https://github.com/xalanawer/net-bridge/releases/tag/v0.2.2). The in-app updater reads a separate signed channel that may lag behind Releases. To check that channel, select **Settings → Update application** or use the welcome screen.
 
 - **Public repository (no Git required):** NetBridge checks the signed `NetBridge.sig` (~95 bytes) over built-in HTTPS from the `windows-updates` branch and downloads `NetBridge.zip` only when a newer version is available.
 - **Private repository fallback:** If direct HTTPS returns `404`, NetBridge automatically falls back to **Git for Windows** with Git Credential Manager (`git credential-manager github login --browser`).
@@ -123,10 +123,10 @@ Requires Go `1.27.5` (matching [go.mod](../go.mod)) on Windows `x64`.
 
 ```powershell
 # Release Portable ZIP (with official wintun.dll) + SHA256SUMS.txt into dist/
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.2.1
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Release -Version 0.2.2
 
 # Debug build
-powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.2.1
+powershell.exe -NoProfile -File .\scripts\build.ps1 -Configuration Debug -Version 0.2.2
 ```
 
 See [BUILD.md](BUILD.md) for Inno Setup installer compilation, cross-compiling Linux server binaries, and running tests.

@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import gzip
 import io
 import json
 import os
@@ -56,6 +57,48 @@ class ExistingInstallationTest(unittest.TestCase):
 
     def snapshot(self):
         return {p: p.read_bytes() for folder in (self.root, self.bin, self.systemd) for p in folder.iterdir()}
+
+    def sni_request(self):
+        data = b"\x7fELF-test"
+        return {**self.request, "openFirewall": True, "sniPayload": base64.b64encode(gzip.compress(data)),
+                "sniHash": hashlib.sha256(data).hexdigest(),
+                "units": {install.SNI_SERVICE: "ExecStart=/opt/netbridge-selfhost/sni\n"}}
+
+    def test_optional_sni_owns_only_its_tcp_rule_and_service(self):
+        self.create_installed()
+        original = self.snapshot()
+        calls = []
+
+        def run(*args, **kwargs):
+            calls.append(args)
+            out = "Status: active" if args == ("ufw", "status") else ""
+            if args == ("ufw", "show", "added"):
+                out = "ufw allow 9443/udp comment 'NetBridge Self-Hosted 9443'\n"
+                if any(c[0:2] == ("ufw", "allow") for c in calls):
+                    out += "ufw allow 9443/tcp comment 'NetBridge SNI 9443'\n"
+            return SimpleNamespace(returncode=int(args[:2] == ("systemctl", "cat")), stdout=out)
+
+        with (patch.object(install, "command", side_effect=run),
+              patch.object(install, "find_tool", return_value=True),
+              patch.object(install, "confirm_port"), patch.object(install, "wait_sni"),
+              patch.object(install, "apply_selinux_context")):
+            install.install_sni(self.sni_request())
+            install.install_sni(self.sni_request())
+            self.assertEqual(len([c for c in calls if c[:2] == ("ufw", "allow")]), 1)
+            install.remove_sni(self.port)
+        self.assertIn(("ufw", "--force", "delete", *install.ufw_port_spec(self.port, "tcp")), calls)
+        self.assertFalse(any(install.SERVICE in c for c in calls))
+        self.assertEqual(self.snapshot(), original)
+
+    def test_sni_failed_preflight_removes_addon_only(self):
+        self.create_installed()
+        original = self.snapshot()
+        with (patch.object(install, "command", return_value=SimpleNamespace(returncode=1, stdout="")),
+              patch.object(install, "confirm_port"), patch.object(install, "apply_selinux_context"),
+              patch.object(install, "wait_sni", side_effect=RuntimeError("readiness"))):
+            with self.assertRaisesRegex(RuntimeError, "readiness"):
+                install.install_sni(self.sni_request())
+        self.assertEqual(self.snapshot(), original)
 
     def test_discovery_and_attach_leave_an_existing_installation_alone(self):
         self.create_installed()

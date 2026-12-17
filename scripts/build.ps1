@@ -19,6 +19,8 @@ $root = Split-Path -Parent $PSScriptRoot
 $syso = Join-Path $root 'netbridge_windows_amd64.syso'
 $originalSyso = $null
 $generated = $false
+$embeddedSNI = Join-Path $root 'dist/.selfhost-sni.gz'
+$createdSNI = $false
 $stageDir = $null
 
 Push-Location -LiteralPath $root
@@ -143,11 +145,51 @@ try {
     if ($Configuration -eq 'Debug') {
         $exeName = 'NetBridge-debug.exe'
     }
+    $tmp = Join-Path $OutDir ('.server-staging-' + [Guid]::NewGuid().ToString('N'))
+    $stageDir = (New-Item -ItemType Directory -Path $tmp).FullName
+    $prevGOOS = $env:GOOS
+    $prevGOARCH = $env:GOARCH
+    $prevCgo2 = $env:CGO_ENABLED
+    $env:GOOS = 'linux'
+    $env:GOARCH = 'amd64'
+    $env:CGO_ENABLED = '0'
+    try {
+        $serverLdFlags = if ($Configuration -eq 'Release') { '-s -w' } else { '' }
+        $smartdnsBin = Join-Path $stageDir 'netbridge-smartdns'
+        & go build -trimpath -buildvcs=false "-ldflags=$serverLdFlags" -o $smartdnsBin ./server/smartdns
+        if ($LASTEXITCODE -ne 0) { throw 'smartdns Linux build failed.' }
+
+        if ($BuildServer) {
+            $hyDnsBin = Join-Path $stageDir 'netbridge-hysteria-dns'
+            & go build -trimpath -buildvcs=false "-ldflags=$serverLdFlags" -o $hyDnsBin ./server/hysteria-dns
+            if ($LASTEXITCODE -ne 0) { throw 'hysteria-dns Linux build failed.' }
+        }
+    }
+    finally {
+        if ($null -eq $prevGOOS) { Remove-Item Env:GOOS -ErrorAction SilentlyContinue } else { $env:GOOS = $prevGOOS }
+        if ($null -eq $prevGOARCH) { Remove-Item Env:GOARCH -ErrorAction SilentlyContinue } else { $env:GOARCH = $prevGOARCH }
+        if ($null -eq $prevCgo2) { Remove-Item Env:CGO_ENABLED -ErrorAction SilentlyContinue } else { $env:CGO_ENABLED = $prevCgo2 }
+    }
+
+    # Include the matching Linux relay for explicit installation over SSH.
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $embeddedSNI))
+    $payload = [IO.File]::Open($embeddedSNI, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+    $createdSNI = $true
+    try {
+        $zipStream = [IO.Compression.GZipStream]::new($payload, [IO.Compression.CompressionLevel]::Optimal, $true)
+        try {
+            $inputFile = [IO.File]::OpenRead($smartdnsBin)
+            try { $inputFile.CopyTo($zipStream) } finally { $inputFile.Dispose() }
+        } finally { $zipStream.Dispose() }
+    } finally { $payload.Dispose() }
+    $relayDigest = (Get-FileHash -LiteralPath $smartdnsBin -Algorithm SHA256).Hash.ToLowerInvariant()
+    $ldFlags += " -X main.embeddedSNIHash=$relayDigest"
+
     $exe = Join-Path $OutDir $exeName
     $prevCgo = $env:CGO_ENABLED
     $env:CGO_ENABLED = '0'
     try {
-        & go build -trimpath -buildvcs=false "-ldflags=$ldFlags" -o $exe .
+        & go build -tags netbridge_sni -trimpath -buildvcs=false "-ldflags=$ldFlags" -o $exe .
         if ($LASTEXITCODE -ne 0) { throw 'Windows client build failed.' }
     }
     finally {
@@ -163,30 +205,6 @@ try {
     $artifacts.Add($exe)
 
     if ($BuildServer) {
-        $tmp = Join-Path $OutDir ('.server-staging-' + [Guid]::NewGuid().ToString('N'))
-        $stageDir = (New-Item -ItemType Directory -Path $tmp).FullName
-        $prevGOOS = $env:GOOS
-        $prevGOARCH = $env:GOARCH
-        $prevCgo2 = $env:CGO_ENABLED
-        $env:GOOS = 'linux'
-        $env:GOARCH = 'amd64'
-        $env:CGO_ENABLED = '0'
-        try {
-            $serverLdFlags = if ($Configuration -eq 'Release') { '-s -w' } else { '' }
-            $smartdnsBin = Join-Path $stageDir 'netbridge-smartdns'
-            & go build -trimpath -buildvcs=false "-ldflags=$serverLdFlags" -o $smartdnsBin ./server/smartdns
-            if ($LASTEXITCODE -ne 0) { throw 'smartdns Linux build failed.' }
-
-            $hyDnsBin = Join-Path $stageDir 'netbridge-hysteria-dns'
-            & go build -trimpath -buildvcs=false "-ldflags=$serverLdFlags" -o $hyDnsBin ./server/hysteria-dns
-            if ($LASTEXITCODE -ne 0) { throw 'hysteria-dns Linux build failed.' }
-        }
-        finally {
-            if ($null -eq $prevGOOS) { Remove-Item Env:GOOS -ErrorAction SilentlyContinue } else { $env:GOOS = $prevGOOS }
-            if ($null -eq $prevGOARCH) { Remove-Item Env:GOARCH -ErrorAction SilentlyContinue } else { $env:GOARCH = $prevGOARCH }
-            if ($null -eq $prevCgo2) { Remove-Item Env:CGO_ENABLED -ErrorAction SilentlyContinue } else { $env:CGO_ENABLED = $prevCgo2 }
-        }
-
         # Package each Linux server binary with LICENSE and THIRD_PARTY_NOTICES.md (GPL-3.0 / BSD-3-Clause).
         $licensePath = Join-Path $root 'LICENSE'
         $noticesPath = Join-Path $root 'docs\THIRD_PARTY_NOTICES.md'
@@ -270,6 +288,7 @@ try {
     Get-Item -LiteralPath ($artifacts.ToArray() + @($sumsPath)) | Select-Object Name, Length | Format-Table -AutoSize
 }
 finally {
+    if ($createdSNI) { Remove-Item -LiteralPath $embeddedSNI -Force }
     if ($null -ne $originalSyso) {
         [IO.File]::WriteAllBytes($syso, $originalSyso)
     } elseif ($generated -and (Test-Path -LiteralPath $syso)) {

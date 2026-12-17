@@ -50,11 +50,12 @@ var (
 	queryPassPattern = regexp.MustCompile(`(?i)\bpassword=[^\s&"']+`)
 )
 
-func runTunSession(ctx context.Context, req tunStartRequest, runtimeDir, stateDir string, notifyReady func(string, connectionHealth)) error {
+func runTunSession(ctx context.Context, req tunStartRequest, runtimeDir, stateDir string, visits chan<- siteVisit, notifyReady func(string, connectionHealth)) error {
 	if err := validateLocalToolsDir(req.ToolsDir); err != nil {
 		return err
 	}
 	c := req.Config
+	c.logRoutes = req.LogRoutes && visits != nil
 	if c.LockLocalProxy {
 		if !accessIDPattern.MatchString(req.LocalSecret) {
 			return errors.New("неверный идентификатор локального прокси")
@@ -81,16 +82,22 @@ func runTunSession(ctx context.Context, req tunStartRequest, runtimeDir, stateDi
 	}
 	ipv6 := physicalIPv6Available()
 	port, portWarning := availableAntigravityProxyPort(c)
+	if note := c.selectSNI(ctx); note != "" {
+		portWarning = strings.TrimSpace(portWarning + " " + note)
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
 	if c.Access != nil && c.BackupAccessID != "" && c.BackupAccess == nil {
 		portWarning = strings.TrimSpace(portWarning + " Второй VPS недоступен. Используется только основной сервер.")
 	}
 	if localRangeConflict() {
 		portWarning = strings.TrimSpace(portWarning + " Диапазон TUN или FakeIP пересекается с локальной сетью.")
 	}
-	err := runSingBoxSession(ctx, c, ipv6, port, portWarning, runtimeDir, stateDir, notifyReady)
+	err := runSingBoxSession(ctx, c, ipv6, port, portWarning, runtimeDir, stateDir, visits, notifyReady)
 	if err == errAntigravityPortConflict && ctx.Err() == nil {
-		conflictWarn := "Локальный порт Antigravity (53129) занят другой программой — прокси совместимости отключён."
-		return runSingBoxSession(ctx, c, ipv6, 0, conflictWarn, runtimeDir, stateDir, notifyReady)
+		conflictWarn := strings.TrimSpace(portWarning + " Локальный порт Antigravity (53129) занят другой программой — прокси совместимости отключён.")
+		return runSingBoxSession(ctx, c, ipv6, 0, conflictWarn, runtimeDir, stateDir, visits, notifyReady)
 	}
 	return err
 }
@@ -171,7 +178,7 @@ func watchNetworkInterfaceChanges(ctx context.Context) <-chan struct{} {
 	return ch
 }
 
-func runSingBoxSession(ctx context.Context, c config, ipv6 bool, antigravityPort int, startupWarn, runtimeDir, stateDir string, notifyReady func(string, connectionHealth)) (result error) {
+func runSingBoxSession(ctx context.Context, c config, ipv6 bool, antigravityPort int, startupWarn, runtimeDir, stateDir string, visits chan<- siteVisit, notifyReady func(string, connectionHealth)) (result error) {
 	cacheFile := ""
 	if stateDir != "" {
 		cacheFile = filepath.Join(stateDir, "fakeip-cache.db")
@@ -194,7 +201,12 @@ func runSingBoxSession(ctx context.Context, c config, ipv6 bool, antigravityPort
 		clear(settings)
 		return err
 	}
-	cmd.Stdout, cmd.Stderr = &logTail, &logTail
+	if c.logRoutes {
+		writer := newSiteLogWriter(c, &logTail, visits)
+		cmd.Stdout, cmd.Stderr = writer, writer
+	} else {
+		cmd.Stdout, cmd.Stderr = &logTail, &logTail
+	}
 	cmd.WaitDelay = 2 * time.Second
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NEW_CONSOLE}
 	job, err := startManagedProcess(cmd, true)

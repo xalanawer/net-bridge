@@ -20,13 +20,13 @@ This document accurately describes what data NetBridge handles, every network de
 2. **User-configured VPS connections:**
    - **Self-Hosted setup/management:** SSH (`TCP/22` or custom SSH port) to the IPv4 entered by the user (host-key SHA-256 pinned).
    - **Self-Hosted tunnel:** Hysteria 2 (`UDP/9443` by default, or custom port) to the user's VPS using 3 parallel QUIC candidate sessions (`urltest`). `sing-box` checks `https://www.gstatic.com/generate_204` through each candidate on startup, periodically during use (90 s interval), and on network interface changes. Startup also runs the proxy check listed below (`gstatic.com/generate_204`, fallback `example.com`/`example.net`). No destination history or profile data is included in the probes.
+   - **Optional Self-Hosted SNI relay** — At tunnel startup the client checks the primary VPS and, if needed, a configured backup via TCP on the Hysteria port number. A certificate-verified TLS 1.3 connection carries a per-account derived token. The relay sees the account name and inner TLS server name, resolves that name via the local VPS DNS service and forwards the original TLS stream. The browser validates the website certificate. No domain list is uploaded to this relay.
    - **Full VPS mode:** HTTPS/DoH + NaïveProxy CONNECT + SmartDNS SNI (`TCP/443`), optional Hysteria 2 (`UDP/443`, `UDP/8443`), and SSH route publishing (`ssh.exe` / `UpdateNetBridgeDomains.bat`) to the user's VPS.
 3. **Unlisted domains (direct traffic):**
    - Domains **not** in your `DNS & SNI` or `Proxy` lists are resolved by your Windows network adapter's standard DNS (`network-dns`, typically your ISP or router DNS) and connected directly. Your ISP/network sees DNS queries and connections for unlisted domains.
-4. **Manual connectivity check, Tests tab, and Self-Hosted key probe:**
+4. **Manual connectivity check and Self-Hosted key probe:**
    - When importing or deploying a Self-Hosted key (`probeSelfHost`), NetBridge stages verified `netbridge-sing-box.exe` + `libcronet.dll` into an isolated temporary directory and sends `HEAD` probes through the relay to `https://www.gstatic.com/generate_204`, `https://example.com/`, or `https://example.net/` until one responds with HTTP 2xx/3xx.
    - When the user manually clicks **Run check** (`checkGlobal`), NetBridge resolves and checks the first unselected host from `example.com`, `example.net`, `www.iana.org` (direct check), verifies TCP access via VPS, verifies UDP relay via a single RFC 5389 STUN Binding Request to `stun.cloudflare.com:3478` over SOCKS5 UDP ASSOCIATE when UDP is enabled, and checks `www.youtube.com/generate_204` or `chatgpt.com` (or another selected target) through TUN.
-   - On **Tests → Run tests** (`desktop_tests_windows.go`), NetBridge sends `HEAD` to 11 endpoints (`gemini.google.com`, `chatgpt.com`, `claude.ai`, `grok.com`, `www.patreon.com`, `www.youtube.com`, `open.spotify.com`, `www.tiktok.com`, `copilot.microsoft.com`, `huggingface.co`, `discord.com`). It retries with `GET` on HTTP 405/501 and reads at most 4 KiB of the body. Responses in the 2xx/3xx range indicate endpoint reachability; Cloudflare `403` challenges (`Cf-Mitigated: challenge`) are explicitly labeled `403 CF` and FakeIP-routed targets are labeled `TUN`. Sign-in, regional access and full functionality are outside the test.
 
 ### Server Components (User's Linux VPS)
 1. **Self-Hosted installer (`install.py`, during install/reinstall only):**
@@ -39,9 +39,9 @@ This document accurately describes what data NetBridge handles, every network de
 ## Logging & Local Data Storage
 
 ### Windows Client
-- **Runtime `sing-box` logs:** Configured at `"level": "error"` and streamed in memory via an internal fixed ring tail (`runtimeLogTail`, max 4 KiB) rather than writing log files to disk. Normal visited domain history is **not** written to disk.
+- **Runtime diagnostics** — The default sing-box log level is `error`. The client retains up to 4 KiB of diagnostic output in memory. Opting into site logging uses `debug` for the tunnel session to correlate names with outbound routes. Verbose messages are filtered inside the worker. There is no raw log file.
 - **FakeIP & cache file (`%ProgramData%\NetBridge\state\fakeip-cache.db`):** FakeIP domain-to-synthetic-IP mappings are kept **in RAM only** (`store_fakeip: false`) and are not written to disk. `%ProgramData%\NetBridge\state\fakeip-cache.db` lives inside the Administrator-only `%ProgramData%\NetBridge\state` directory for non-FakeIP `sing-box` cache state and is removed during `--uninstall-cleanup`.
-- **In-memory Activity Log:** The GUI's Activity tab keeps up to 250 high-level lifecycle messages (connect/disconnect/errors/check results) in RAM only; it is cleared when the app closes and does not record visited URLs.
+- **Activity log** — Up to 250 entries are kept in memory, including optional site routes. The setting is stored per Windows user. The app clears site entries when logging is disabled. Copying the log includes the visible domains and requests exclusion from Windows Clipboard History and sync. Other software can still read the clipboard.
 - **Credentials & Profile:**
   - Encrypted credentials (`*.dpapi`) are stored under `%LOCALAPPDATA%\NetBridge\` using per-user Windows DPAPI (`CryptProtectData` with application-specific entropy for keys, with transparent read fallback for legacy profiles).
   - Plaintext domain lists, non-secret ports, and saved profile metadata (profile display names, VPS IP/port, timestamps, and aggregate byte counters `bytesRx`/`bytesTx`) live in `client.local.json` or `%LOCALAPPDATA%\NetBridge\client.json`.
@@ -61,3 +61,18 @@ This document accurately describes what data NetBridge handles, every network de
 В Self-Hosted проверка задержек URLTest может использовать оба добавленных VPS. Каждый из них потенциально видит запросы DNS и трафик. В профиле можно отключить выбор второго сервера. При выключенной защите локальных прокси другие программы этого компьютера могут использовать HTTP и SOCKS без пароля.
 
 Гостевая ссылка содержит секрет доступа, сертификат, выбранные правила без комментариев и, если заданы, срок и параметры скорости. Импорт только подключения исключает присланные маршруты. На VPS хранятся идентификаторы гостей и метаданные срока действия. Интерфейс списка гостей отображает имена и сроки без паролей. Выборочная маршрутизация оставляет часть соединений прямыми.
+
+## Логирование сайтов
+
+Переключатель **Настройки → Приложение → Логирование** изначально выключен. Настройка общая для профилей текущего пользователя Windows. Если туннель активен, изменение требует подтверждения переподключения. В разделе **Журнал** (`Ctrl+5`) появляются записи о новых соединениях с известным именем узла.
+
+| Метка | Выбранный путь |
+|---|---|
+| `[DNS]` | HTTPS через SNI-релей Full VPS или Self-Hosted |
+| `[Proxy]` | Прокси Naïve или Hysteria 2 |
+| `[DNS → Proxy]` | Домен из списка DNS, для которого выбран прокси. Например, релей был недоступен при старте или используется другой порт |
+| `[DNS → Direct]` | Другой TCP-порт Full VPS с прямым соединением и резолвером DoH без подмены адреса |
+
+Запись означает выбор маршрута. Она не подтверждает успешную загрузку страницы. Браузер может использовать уже открытое соединение или создать несколько фоновых соединений для одного сайта. Повторы одного домена с одинаковым маршрутом объединяются в течение трёх секунд. При высокой нагрузке часть событий может быть пропущена.
+
+Обычный прямой трафик, отдельные DNS-запросы и соединения без распознанного имени пропускаются. Записи маршрутов не содержат полный URL, параметры запроса, заголовки или содержимое страниц. Сам домен может содержать личные данные. Проверьте журнал перед передачей другим людям.

@@ -25,6 +25,7 @@ const (
 )
 
 type dashboard struct {
+	siteLogSeq          uint64
 	NetworkWarning      string
 	ProxyRestoreWarning string
 	Phase               string           `json:"phase"`
@@ -78,6 +79,8 @@ func (memo *policyHashCache) current(c config) string {
 }
 
 type controller struct {
+	routeLogging               bool
+	pendingSites               []siteVisit
 	savedPolicy, runningPolicy policyHashCache
 	mu                         sync.Mutex
 	config                     config
@@ -577,6 +580,98 @@ func (a *controller) reportStartError(err error) {
 		a.state.Message = err.Error()
 		a.notifyLocked()
 	}
+}
+
+// Reuse the regular profile-switch lifecycle, including cancellation during teardown.
+func (a *controller) reconnectLocked(service *session, message, cancelledMessage string) {
+	done := make(chan struct{})
+	a.taskDone = done
+	a.reconnect = true
+	a.state.Task = "apply"
+	a.state.Phase = "stopping"
+	a.state.Issue = false
+	a.state.MessageKind = msgKindInfo
+	a.state.Message = message
+	a.notifyLocked()
+	service.cancel()
+	go func() {
+		defer close(done)
+		<-service.done
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if service.err != nil {
+			a.state.Phase = "error"
+			a.state.Issue = true
+			a.state.MessageKind = msgKindError
+			a.state.Message = service.err.Error()
+		} else if a.reconnect && a.ctx.Err() == nil {
+			if launchErr := a.launchLocked(); launchErr != nil {
+				a.state.Phase = "error"
+				a.state.Issue = true
+				a.state.MessageKind = msgKindError
+				a.state.Message = launchErr.Error()
+			}
+		} else if a.state.Phase == "stopping" {
+			a.state.Phase = "idle"
+			a.state.MessageKind = msgKindInfo
+			a.state.Message = cancelledMessage
+		}
+		a.reconnect = false
+		a.taskDone = nil
+		a.state.Task = ""
+		a.notifyLocked()
+	}()
+}
+
+func (a *controller) setRouteLogging(enabled, confirmRestart bool) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.ctx.Err(); err != nil {
+		return err
+	}
+	if a.routeLogging == enabled {
+		return nil
+	}
+	if a.taskDone != nil || (a.run != nil && (!confirmRestart || a.state.Phase != "ready")) {
+		return errors.New("дождитесь завершения текущей операции")
+	}
+	if err := setBoolPreference("RouteLogging", enabled); err != nil {
+		return err
+	}
+	a.routeLogging = enabled
+	a.pendingSites = nil
+	if a.run != nil {
+		a.reconnectLocked(a.run, "Применяем настройки журнала…", "Подключение остановлено")
+	}
+	return nil
+}
+
+func (a *controller) receiveSites(s *session, batch []siteVisit) {
+	if len(batch) > siteBatchSize {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.routeLogging || a.run != s || s.Err() != nil || a.state.Phase != "ready" {
+		return
+	}
+	for _, v := range batch {
+		if v.valid() && len(a.pendingSites) < maxEventLogEntries {
+			a.pendingSites = append(a.pendingSites, v)
+		}
+	}
+	if len(a.pendingSites) > 0 {
+		a.state.siteLogSeq++
+		a.notifyLocked()
+	}
+}
+
+func (a *controller) takeSites() []siteVisit {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	sites := a.pendingSites
+	a.pendingSites = nil
+	return sites
 }
 
 func (a *controller) stop() {

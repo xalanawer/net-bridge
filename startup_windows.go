@@ -21,9 +21,10 @@ const (
 )
 
 type appPreferences struct {
-	Startup    bool   `json:"startup"`
-	KeepInTray bool   `json:"keepInTray"`
-	Language   string `json:"language"`
+	RouteLogging bool   `json:"routeLogging"`
+	Startup      bool   `json:"startup"`
+	KeepInTray   bool   `json:"keepInTray"`
+	Language     string `json:"language"`
 }
 
 func startupApprovedDisabled() bool {
@@ -100,6 +101,12 @@ func preferences() (appPreferences, error) {
 	} else if !errors.Is(err, registry.ErrNotExist) {
 		return p, err
 	}
+	logging, _, logErr := key.GetIntegerValue("RouteLogging")
+	if logErr == nil {
+		p.RouteLogging = logging == 1
+	} else if !errors.Is(logErr, registry.ErrNotExist) {
+		return p, logErr
+	}
 	lang, _, langErr := key.GetStringValue("Language")
 	if langErr == nil {
 		p.Language = normalizeLanguage(lang)
@@ -118,7 +125,9 @@ func setLanguage(lang string) error {
 	return key.SetStringValue("Language", normalizeLanguage(lang))
 }
 
-func setKeepInTray(enabled bool) error {
+func setKeepInTray(enabled bool) error { return setBoolPreference("KeepInTray", enabled) }
+
+func setBoolPreference(name string, enabled bool) error {
 	key, _, err := registry.CreateKey(registry.CURRENT_USER, preferencesKey, registry.SET_VALUE)
 	if err != nil {
 		return err
@@ -128,7 +137,7 @@ func setKeepInTray(enabled bool) error {
 	if enabled {
 		value = 1
 	}
-	return key.SetDWordValue("KeepInTray", value)
+	return key.SetDWordValue(name, value)
 }
 
 func setStartup(enabled bool, profileOverride string) error {

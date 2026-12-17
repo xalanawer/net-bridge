@@ -25,7 +25,6 @@ func (d *desktop) sidebarTopNavEntries() []navEntry {
 	return []navEntry{
 		{page: pageDashboard, id: "nav-home", label: tr.NavHome, compactLabel: tr.NavHome, icon: svgPower},
 		{page: pageRouting, id: "nav-routing", label: tr.NavRouting, compactLabel: tr.NavRoutingCompact, icon: svgRoute},
-		{page: pageTests, id: "nav-tests", label: tr.NavTests, compactLabel: tr.NavTests, icon: svgActivity},
 		{page: pageSettings, id: "nav-settings", label: tr.NavSettings, compactLabel: tr.NavSettings, icon: svgSettings},
 	}
 }
@@ -78,8 +77,6 @@ func (d *desktop) drawWorkspace(u *anyui.UI, compact bool) {
 		switch d.page {
 		case pageRouting:
 			d.drawRouting(u, compact)
-		case pageTests:
-			d.drawTests(u, compact)
 		case pageLogs:
 			d.drawLogs(u, compact)
 		case pageSettings:
@@ -948,6 +945,17 @@ func (d *desktop) drawSettings(u *anyui.UI, compact bool) {
 					})
 				}
 				uiInsetDivider(u)
+				logging := prefs.RouteLogging
+				if uiGroupedSettingRow(u, "route-logging", tr.LoggingTitle, tr.LoggingDesc, &logging, d.settingsLocked(), "") {
+					if d.state.Phase == "ready" {
+						d.confirmLoggingOpen = true
+						d.pendingModalFocus = "modal-logging-cancel"
+						d.pendingModalArmed = false
+					} else {
+						d.applyLogging(logging, false)
+					}
+				}
+				uiInsetDivider(u)
 				if uiGroupedSettingRow(u, "tray", tr.KeepInTrayTitle, tr.KeepInTrayDesc, &prefs.KeepInTray, false, "") {
 					d.savePreference(&prefs.KeepInTray, func(enabled bool) error {
 						if err := setKeepInTray(enabled); err != nil {
@@ -1580,7 +1588,7 @@ func (d *desktop) drawLogs(u *anyui.UI, compact bool) {
 					u.RowFlex(spaceXS, 32,
 						anyui.FlexItem{FixedDp: 32, Fn: func() {
 							if uiIconButton(u, "logs-copy", svgCopy, 30, true, empty) {
-								d.copyText(u, d.events.plainText(), tr.CopiedLogs, tr.ClipboardError)
+								d.copySensitiveText(u, d.events.plainText(), tr.CopiedLogs, tr.ClipboardError)
 							}
 							u.Tooltip(tr.LogsCopyAll, u.CurrentArea())
 						}},
@@ -1595,7 +1603,7 @@ func (d *desktop) drawLogs(u *anyui.UI, compact bool) {
 					u.RowWith(anyui.AlignCenter, anyui.JustifyEnd, spaceXS, 36, func() {
 						if uiButton(u, "logs-copy", tr.LogsCopyAll, btnGhost, empty,
 							anyui.Height(30), anyui.FontSize(fontCaption), anyui.Icon(svgCopy), anyui.Padding(10)) {
-							d.copyText(u, d.events.plainText(), tr.CopiedLogs, tr.ClipboardError)
+							d.copySensitiveText(u, d.events.plainText(), tr.CopiedLogs, tr.ClipboardError)
 						}
 						if uiButton(u, "logs-clear", tr.LogsClear, btnGhost, empty,
 							anyui.Height(30), anyui.FontSize(fontCaption), anyui.Icon(svgTrash), anyui.Padding(10),
@@ -1643,6 +1651,23 @@ func (d *desktop) drawModals(u *anyui.UI) {
 		})
 	}, anyui.Width(modalW), anyui.AutoHeight())
 
+	u.Modal("confirm-logging-modal", &d.confirmLoggingOpen, tr.LoggingTitle, func() {
+		u.Column(spaceMD, func() {
+			u.Label(tr.LoggingRestart, anyui.FontSize(fontBody), anyui.TextColor(uiPalette.TextSecondary), anyui.FillWidth(), anyui.WordWrap())
+			u.RowFlex(spaceSM, btnHeightMD,
+				anyui.FlexItem{Weight: 1, Fn: func() {
+					if uiButton(u, "modal-logging-cancel", tr.Cancel, btnSecondary, false, anyui.FillWidth()) {
+						d.confirmLoggingOpen = false
+					}
+				}},
+				anyui.FlexItem{Weight: 1, Fn: func() {
+					if uiButton(u, "modal-logging-confirm", tr.LoggingApply, btnPrimary, d.settingsLocked(), anyui.FillWidth()) {
+						d.confirmLoggingOpen = false
+						d.applyLogging(!d.preferences.RouteLogging, true)
+					}
+				}})
+		})
+	}, anyui.Width(modalW), anyui.AutoHeight())
 	u.Modal("confirm-clear-logs-modal", &d.confirmClearLogsOpen, tr.LogsClearTitle, func() {
 		u.Column(spaceMD, func() {
 			u.Label(tr.LogsClearBody, anyui.FontSize(fontBody), anyui.TextColor(uiPalette.TextSecondary),
@@ -1655,6 +1680,7 @@ func (d *desktop) drawModals(u *anyui.UI) {
 				}},
 				anyui.FlexItem{Weight: 1, Fn: func() {
 					if uiButton(u, "modal-logs-confirm", tr.LogsClear, btnDanger, false, anyui.FillWidth(), anyui.Icon(svgTrash)) {
+						d.controller.takeSites()
 						d.events.clear()
 						d.confirmClearLogsOpen = false
 					}
@@ -1967,6 +1993,20 @@ func (d *desktop) toggleConnection() {
 		}
 		return d.controller.startSaved()
 	})
+}
+
+func (d *desktop) applyLogging(enabled, confirmRestart bool) {
+	d.preferencesErr = ""
+	if err := d.controller.setRouteLogging(enabled, confirmRestart); err != nil {
+		d.preferencesErr = err.Error()
+		d.events.add(anyui.LogError, localizeBackendMessage(d.lang(), err.Error()))
+		return
+	}
+	d.preferences.RouteLogging = enabled
+	if !enabled {
+		d.events.clearSites()
+	}
+	d.refreshStatus()
 }
 
 func (d *desktop) savePreference(value *bool, save func(bool) error) {

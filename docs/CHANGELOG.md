@@ -4,6 +4,17 @@ All notable changes to NetBridge are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2](https://github.com/xalanawer/net-bridge/releases/tag/v0.2.2) - 2026-12-17
+
+### Added
+
+- Optional site route logging in Settings. The in-memory log shows the domain and selected route. Logging defaults to off and disabling it clears site entries.
+- Optional authenticated SNI relay for Self-Hosted. DNS-only HTTPS uses the separate TCP listener when available. Proxy matches keep priority and use Hysteria 2. Clients warn if they fall back to Hysteria 2 at startup.
+
+### Removed
+
+- The Tests tab, its Ctrl+3 shortcut and the service probe list. Quick Check and automatic tunnel health checks remain available. Ctrl+4 opens Settings and Ctrl+5 opens the log.
+
 ## [0.2.1](https://github.com/xalanawer/net-bridge/releases/tag/v0.2.1) - 2026-12-15
 
 ### Fixed

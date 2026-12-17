@@ -43,6 +43,8 @@ type config struct {
 	BackupAccessID        string         `json:"backupAccessId,omitempty"`
 	BackupAccess          *managedAccess `json:"-"`
 	localSecret           string
+	sniRelay              *hysteriaProfile // Chosen only after an authenticated preflight, never trusted from JSON.
+	logRoutes             bool             // Active worker only. Never imported from a profile or guest key.
 	fakePool4, fakePool6  string
 	Transport             string `json:"transport"`
 	HTTPSProxy            string `json:"httpsProxy"`
