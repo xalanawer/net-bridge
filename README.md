@@ -38,27 +38,25 @@ Windows 10 / 11 (x64) · Собственный сервер · Открытый
   },
   "flowchart": {
     "curve": "basis",
-    "nodeSpacing": 30,
-    "rankSpacing": 35,
+    "nodeSpacing": 25,
+    "rankSpacing": 30,
     "htmlLabels": true
   }
 }}%%
 
 flowchart TB
-    PC(["Ваш компьютер"])
-    NB["NETBRIDGE<br/>Умная маршрутизация"]
+    PC(["Ваш компьютер"]) --> NB["NETBRIDGE<br/>Умная маршрутизация"]
 
-    PC --> NB
+    NB -->|"DNS-запрос"| DNS["DoH / Smart DNS"]
+    DNS --> ANSWER["DNS-ответ<br/>IP-адрес релея"]
 
-    NB -->|"DNS & SNI"| DNS["DoH · Smart DNS"]
+    NB -->|"HTTPS-соединение · SNI"| SNI["SNI Relay · VPS"]
+    SNI --> SITE(["Выбранные HTTPS-сервисы"])
+
     NB -->|"Proxy"| PROXY["Proxy Server · VPS"]
-    NB -->|"Direct"| DIRECT["Прямое подключение"]
+    PROXY --> SITE
 
-    DNS -->|"IP релея"| SNI["SNI Relay · VPS"]
-
-    SNI --> SERVICES(["Выбранные HTTPS-сервисы"])
-    PROXY --> SERVICES
-    DIRECT --> INTERNET(["Остальной интернет"])
+    NB -->|"Direct"| DIRECT(["Остальной интернет"])
 
     classDef device fill:#151d2d,stroke:#3b82f6,color:#dbeafe,stroke-width:1.5px
     classDef core fill:#102b2e,stroke:#2dd4bf,color:#ccfbf1,stroke-width:2.5px
@@ -69,15 +67,16 @@ flowchart TB
 
     class PC device
     class NB core
-    class DNS,SNI dns
-    class PROXY proxy
-    class SERVICES service
-    class DIRECT,INTERNET direct
+    class DNS,ANSWER dns
+    class SNI,PROXY proxy
+    class SITE service
+    class DIRECT direct
 
     linkStyle 0 stroke:#3b82f6,stroke-width:2px
-    linkStyle 1,4,5 stroke:#2dd4bf,stroke-width:2px
-    linkStyle 2,6 stroke:#a78bfa,stroke-width:2px
-    linkStyle 3,7 stroke:#64748b,stroke-width:1.5px,stroke-dasharray:5 5
+    linkStyle 1,2 stroke:#2dd4bf,stroke-width:2px
+    linkStyle 3,4 stroke:#2dd4bf,stroke-width:2px
+    linkStyle 5,6 stroke:#a78bfa,stroke-width:2px
+    linkStyle 7 stroke:#64748b,stroke-width:1.5px,stroke-dasharray:5 5
 ```
 
 *Схема полной серверной конфигурации. В Self-Hosted доступны отдельный SNI-релей для HTTPS и Hysteria 2 для Proxy.*
