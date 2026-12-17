@@ -50,7 +50,7 @@ flowchart TB
     NB -->|"DNS-запрос"| DNS["DoH / Smart DNS"]
     DNS --> ANSWER["DNS-ответ<br/>IP-адрес релея"]
 
-    NB -->|"HTTPS-соединение · SNI"| SNI["SNI Relay · VPS"]
+    NB -->|"HTTPS · SNI"| SNI["SNI Relay · VPS"]
     SNI --> SITE(["Выбранные HTTPS-сервисы"])
 
     NB -->|"Proxy"| PROXY["Proxy Server · VPS"]
