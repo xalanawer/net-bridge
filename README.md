@@ -29,8 +29,6 @@ Windows 10 / 11 (x64) · Собственный сервер · Открытый
     "primaryTextColor": "#e2e8f0",
     "primaryBorderColor": "#334155",
     "lineColor": "#64748b",
-    "secondaryColor": "#111827",
-    "tertiaryColor": "#111827",
     "clusterBkg": "#0e1522",
     "clusterBorder": "#293548",
     "edgeLabelBackground": "#090d16",
@@ -38,29 +36,27 @@ Windows 10 / 11 (x64) · Собственный сервер · Открытый
   },
   "flowchart": {
     "curve": "basis",
-    "nodeSpacing": 45,
-    "rankSpacing": 65
+    "nodeSpacing": 30,
+    "rankSpacing": 35,
+    "htmlLabels": true
   }
 }}%%
 
-flowchart LR
-    PC(["Ваш компьютер"]) --> NB(["NETBRIDGE<br/>Умная маршрутизация"])
+flowchart TB
+    PC(["Ваш компьютер"])
+    NB["NETBRIDGE<br/>Умная маршрутизация"]
 
-    NB -->|"DNS & SNI"| DNS["DoH<br/>Smart DNS"]
-    DNS -->|"IP релея"| SNI["SNI Relay"]
+    PC --> NB
 
-    NB -->|"Proxy"| PROXY["Proxy Server"]
+    NB -->|"DNS & SNI"| DNS["DoH · Smart DNS"]
+    NB -->|"Proxy"| PROXY["Proxy Server · VPS"]
+    NB -->|"Direct"| DIRECT["Прямое подключение"]
+
+    DNS -->|"IP релея"| SNI["SNI Relay · VPS"]
 
     SNI --> SERVICES(["Выбранные HTTPS-сервисы"])
     PROXY --> SERVICES
-
-    NB -->|"Direct"| DIRECT(["Остальной интернет"])
-
-    subgraph VPS["СОБСТВЕННЫЙ VPS"]
-        direction TB
-        SNI
-        PROXY
-    end
+    DIRECT --> INTERNET(["Остальной интернет"])
 
     classDef device fill:#151d2d,stroke:#3b82f6,color:#dbeafe,stroke-width:1.5px
     classDef core fill:#102b2e,stroke:#2dd4bf,color:#ccfbf1,stroke-width:2.5px
@@ -74,14 +70,12 @@ flowchart LR
     class DNS,SNI dns
     class PROXY proxy
     class SERVICES service
-    class DIRECT direct
-
-    style VPS fill:#0e1522,stroke:#334155,color:#94a3b8,stroke-width:1.5px
+    class DIRECT,INTERNET direct
 
     linkStyle 0 stroke:#3b82f6,stroke-width:2px
-    linkStyle 1,2,4 stroke:#2dd4bf,stroke-width:2px
-    linkStyle 3,5 stroke:#a78bfa,stroke-width:2px
-    linkStyle 6 stroke:#64748b,stroke-width:1.5px,stroke-dasharray:5 5
+    linkStyle 1,4,5 stroke:#2dd4bf,stroke-width:2px
+    linkStyle 2,6 stroke:#a78bfa,stroke-width:2px
+    linkStyle 3,7 stroke:#64748b,stroke-width:1.5px,stroke-dasharray:5 5
 ```
 
 *Схема полной серверной конфигурации. В Self-Hosted доступны отдельный SNI-релей для HTTPS и Hysteria 2 для Proxy.*
